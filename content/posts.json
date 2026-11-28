@@ -1,6 +1,592 @@
 {
   "posts": [
     {
+      "id": "6f403b98-8774-47d8-80a1-cca9b6a1e0d2",
+      "title": "Event-Driven Architecture: Decoupling Services With Events",
+      "subtitle": "Producers emit events, consumers react — nobody waits on a response that might never come.",
+      "category": "System Design",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "event-driven",
+        "pub-sub",
+        "message-queue",
+        "distributed-systems",
+        "kafka",
+        "system-design"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "bolt.fill",
+      "summary": "Event-driven architecture replaces direct service-to-service calls with asynchronous events published to a broker, so producers and consumers never block on each other. It buys resilience and independent scaling, but trades away strict ordering guarantees and simple debugging for eventual consistency and operational complexity.",
+      "publishedDate": "2026-11-28T18:48:23Z",
+      "slides": [
+        {
+          "id": "29b648b3-1d3a-4d9b-9871-0cebd8374b23",
+          "kind": "cover",
+          "title": "Why Netflix, Uber, and Amazon Don't Call Each Other Directly",
+          "body": "Internally, their services almost never make a direct request and wait for a reply — they emit an event and move on.",
+          "bullets": [
+            "A request/response call ties the caller's uptime to the callee's uptime",
+            "An event-driven system replaces that call with 'something happened' broadcast to anyone who cares",
+            "The pattern dates to message queues in the 1980s, but Kafka (2011) made it the default for internet-scale backends"
+          ],
+          "symbol": "bolt.fill",
+          "table": null
+        },
+        {
+          "id": "72fdc53b-e9dd-41cd-93e8-a3c04dd263d1",
+          "kind": "problem",
+          "title": "Synchronous Chains Break Together",
+          "body": "Chain five services with direct HTTP calls and you've built one big distributed failure domain.",
+          "bullets": [
+            "Service A calls B calls C calls D — if D is slow, A's request hangs until D's timeout fires",
+            "A traffic spike on one service cascades backward through every caller in the chain",
+            "Adding a sixth consumer of 'order placed' means editing and redeploying the order service to call it directly",
+            "Retrying a failed call can double- or triple-charge a customer if nobody tracks what already succeeded"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "44cff81a-661f-4ac6-b038-6f1d68177974",
+          "kind": "solution",
+          "title": "Publish the Fact, Not the Request",
+          "body": "A producer writes an immutable event to a broker's topic/log; any number of consumers subscribe and process it independently, at their own pace.",
+          "bullets": [
+            "Producer is done the instant the broker acknowledges the write — no waiting on downstream processing",
+            "New consumers subscribe to an existing topic without touching the producer's code at all",
+            "Brokers like Kafka persist events on disk and let consumers replay from any offset — a new service can 'catch up' on history",
+            "Consumer groups let you scale processing horizontally: partition a topic, and each partition is read by exactly one consumer in the group"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "table": null
+        },
+        {
+          "id": "26f06e9b-974b-4af3-8c8c-41705b7f88fd",
+          "kind": "architecture",
+          "title": "Choreography vs. Orchestration",
+          "body": "Two ways to coordinate a multi-step workflow without synchronous calls.",
+          "bullets": [
+            "Choreography: each service reacts to events and emits its own — no central brain, but the overall flow is implicit and hard to see in one place",
+            "Orchestration: a workflow engine (e.g. Temporal, AWS Step Functions) explicitly calls each step and tracks state — easier to reason about, but reintroduces a central coordinator",
+            "Most real systems mix both: choreography for loosely related side effects (analytics, notifications), orchestration for anything with strict step ordering (payment capture then shipment)"
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null
+        },
+        {
+          "id": "d3f6ebba-c236-4e9e-ba1f-0541f14eb619",
+          "kind": "example",
+          "title": "One 'OrderPlaced' Event, Four Independent Reactions",
+          "body": "An e-commerce checkout publishes a single event to a Kafka topic; nothing downstream blocks the checkout.",
+          "bullets": [
+            "Inventory service decrements stock and re-publishes 'StockReserved' or 'StockUnavailable'",
+            "Shipping service creates a shipping label the moment it sees 'StockReserved' — it never called the checkout service to ask",
+            "Notification service sends the confirmation email off the same event, with no coupling to shipping or inventory logic",
+            "Fraud-detection service, added eight months later, subscribes to the same topic and starts scoring orders — zero changes to checkout code"
+          ],
+          "symbol": "cart.fill",
+          "table": null
+        },
+        {
+          "id": "93fac3d3-e697-4816-953c-7a731e02e21b",
+          "kind": "comparison",
+          "title": "Request/Response vs. Event-Driven",
+          "body": null,
+          "bullets": [],
+          "symbol": null,
+          "table": {
+            "headers": [
+              "",
+              "Request/Response",
+              "Event-Driven"
+            ],
+            "rows": [
+              [
+                "Coupling",
+                "Caller must know every callee",
+                "Producer knows nothing about consumers"
+              ],
+              [
+                "Failure isolation",
+                "A slow callee blocks the caller",
+                "A slow consumer only delays its own processing"
+              ],
+              [
+                "Consistency",
+                "Strong — caller sees the result immediately",
+                "Eventual — consumers catch up asynchronously"
+              ],
+              [
+                "Adding a new consumer",
+                "Requires code change + redeploy upstream",
+                "Just subscribe to the existing topic"
+              ],
+              [
+                "Debugging a flow",
+                "One call stack to trace",
+                "Must trace across broker + multiple consumer logs"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "80fd5e3d-efc3-4295-bef7-4031fcef18fc",
+          "kind": "problem",
+          "title": "What You're Signing Up For",
+          "body": "Decoupling isn't free — you trade synchronous simplicity for distributed-systems problems.",
+          "bullets": [
+            "Eventual consistency means a user can briefly see stale state (e.g. 'processing' after the order already shipped)",
+            "At-least-once delivery is the common default — consumers must be idempotent, or a redelivered event double-processes",
+            "A malformed event can jam a consumer forever; production systems need dead-letter queues to quarantine poison messages instead of blocking the whole partition",
+            "Schema changes are a real hazard: if a producer drops a field consumers depend on, every consumer breaks silently until someone notices — schema registries exist specifically for this",
+            "Don't reach for this pattern for a simple CRUD app with one caller and one callee — synchronous calls are easier to build, test, and debug when there's no real fan-out"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "24b0fab0-99e0-46aa-97bf-3771c2258018",
+          "kind": "takeaways",
+          "title": "What to Remember",
+          "body": null,
+          "bullets": [
+            "Event-driven architecture swaps direct calls for publish/subscribe through a broker, decoupling producers from consumers in time and in code",
+            "You gain independent scaling, failure isolation, and the ability to add consumers without touching upstream services",
+            "You pay for it with eventual consistency, idempotency requirements, and harder-to-trace failures across services",
+            "Reach for it when you have real fan-out (multiple independent reactions to one fact) — not as a default for every service-to-service call"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "410a277e-aba0-45c5-bedd-b5dc1c5346d5",
+            "prompt": "In an event-driven system, when is a producer considered 'done' with a request?",
+            "options": [
+              "Only after every consumer finishes processing the event",
+              "The instant the message broker acknowledges the write",
+              "After a health check confirms all subscribers are online",
+              "Never — producers poll consumers for completion"
+            ],
+            "correctIndex": 1,
+            "explanation": "The producer's job ends at a successful write to the broker/topic. It never waits on consumers, which is exactly what removes the coupling that request/response chains have."
+          },
+          {
+            "id": "17976b72-7ddb-4ea6-889c-8a69baf7b7b2",
+            "prompt": "A consumer crashes partway through processing and the broker redelivers the same event. What must the consumer do to stay correct?",
+            "options": [
+              "Process the event twice, since duplicates cancel out",
+              "Be idempotent — processing the same event twice must produce the same result as once",
+              "Switch the topic to exactly-once delivery, which brokers guarantee by default",
+              "Ignore all redelivered events"
+            ],
+            "correctIndex": 1,
+            "explanation": "Most brokers default to at-least-once delivery, so duplicates are expected. Consumers need idempotent logic (e.g. dedupe by event ID) rather than relying on a delivery guarantee most systems don't actually provide by default."
+          },
+          {
+            "id": "50ef0716-b7e5-4029-a07d-6fef3d0a1981",
+            "prompt": "Which workflow is the better fit for orchestration rather than pure choreography?",
+            "options": [
+              "Sending an analytics event when a user signs up",
+              "Logging every API request for observability",
+              "Capturing a payment, then only shipping the order if the capture succeeds",
+              "Sending a marketing email after a purchase"
+            ],
+            "correctIndex": 2,
+            "explanation": "Payment capture and shipment have a strict dependency — shipping must not happen if payment fails. That kind of ordered, must-not-skip-a-step flow is easier to reason about with an explicit orchestrator than with implicit choreography."
+          }
+        ]
+      },
+      "references": []
+    },
+    {
+      "id": "7641fbc9-e92e-42e6-b7d4-ac13f69eb58a",
+      "title": "OS-Omni: One Benchmark, Six Operating Systems",
+      "subtitle": "Agents that ace Linux still stumble on iOS and macOS — and almost none were ever tested across all six at once.",
+      "category": "AI Innovations",
+      "difficulty": "Intermediate",
+      "postKind": "paper",
+      "tags": [
+        "benchmark",
+        "computer-use-agents",
+        "os-omni",
+        "agents",
+        "evaluation",
+        "cross-platform"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "macwindow",
+      "summary": "OS-Omni is a NeurIPS 2026 benchmark that tests computer-using agents across six real platforms — Windows, Ubuntu, macOS, iOS, Android, and Web — instead of the single-platform suites most agents are evaluated on today. Its first release ships 300 tasks, including 12 that require coordinating a desktop and a companion phone in the same workflow.",
+      "publishedDate": "2026-11-28T18:48:23Z",
+      "slides": [
+        {
+          "id": "619499d5-619d-4caf-96ed-0aebf674f77b",
+          "kind": "cover",
+          "title": "The Benchmark Nobody's Agent Was Built For",
+          "body": "OS-Omni (arXiv:2611.34232, NeurIPS 2026) is a live cross-platform benchmark for computer-using agents — the same agent, tested on six different operating systems in one suite.",
+          "bullets": [
+            "Built by the OS-Copilot team as a 'live' GUI benchmark: agents act inside real, running VMs, not static screenshots",
+            "Covers Windows, Ubuntu Linux, macOS, iOS, Android, and Web — most prior benchmarks (OSWorld, AndroidWorld) cover exactly one",
+            "First release (v1) ships 300 tasks and is explicitly versioned, so v2 and later waves can add harder tasks without invalidating old comparisons"
+          ],
+          "symbol": "macwindow",
+          "table": null
+        },
+        {
+          "id": "78a490f7-5c92-4d03-8780-2115d247f8a5",
+          "kind": "problem",
+          "title": "Every Agent Benchmark Lives on Its Own Island",
+          "body": "A computer-use agent that tops the leaderboard on a Linux desktop benchmark tells you almost nothing about whether it can use an iPhone.",
+          "bullets": [
+            "OSWorld, AndroidWorld, and similar suites each pick one platform and stop there — there's no shared task set to compare an agent's skill across operating systems",
+            "Real work rarely stays on one device: booking a trip might start in a browser and end with a confirmation text on a phone",
+            "Without a cross-platform suite, 'generalist computer-use agent' is a claim nobody can actually check"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "2234239d-6225-44c3-8336-e0f9712a6f50",
+          "kind": "solution",
+          "title": "300 Tasks, Seven Tracks, One Scoring Harness",
+          "body": "v1 splits 300 tasks across six single-platform tracks plus a cross-device track that forces agents to use two machines for one goal.",
+          "bullets": [
+            "48 tasks each for Android, iOS, Linux desktop, macOS, Windows, and Web (288 total)",
+            "12 cross-device tasks pair a desktop (6 Linux, 6 Windows) with a companion Android phone, all rated hard difficulty",
+            "180 of the 300 tasks run against self-built 'Open-series' mock apps (OpenBank, OpenShop, OpenTrip, OpenNote, OpenTwitter) — sandboxed clones instead of real production apps, so tasks are safe to run and reproducible",
+            "Every environment is a live VM the agent actually operates — clicking, typing, and navigating UI the same way a human would"
+          ],
+          "symbol": "square.grid.2x2.fill",
+          "table": null
+        },
+        {
+          "id": "4309727d-7c95-4681-a884-2407e4c4b91e",
+          "kind": "example",
+          "title": "A Task That Only Makes Sense Across Two Devices",
+          "body": "One of the 12 cross-device tasks: find a confirmation code on a Windows desktop email client, then enter it into an Android banking app to approve a transfer.",
+          "bullets": [
+            "The agent must operate the desktop VM and the phone VM as two separate environments, carrying information between them itself",
+            "Single-platform benchmarks can't express this task at all — it requires state to move between operating systems, not just between apps",
+            "This is the track where the generalist-vs-specialist gap is sharpest, since most agents were trained and tuned on one platform's UI conventions"
+          ],
+          "symbol": "arrow.left.arrow.right",
+          "table": null
+        },
+        {
+          "id": "7e332d31-8a71-41af-89d3-3259c77c4e18",
+          "kind": "comparison",
+          "title": "What OS-Omni Covers vs. Prior Benchmarks",
+          "body": null,
+          "bullets": [],
+          "symbol": null,
+          "table": {
+            "headers": [
+              "Benchmark",
+              "Platforms",
+              "Cross-device tasks"
+            ],
+            "rows": [
+              [
+                "OSWorld",
+                "Linux desktop only",
+                "No"
+              ],
+              [
+                "AndroidWorld",
+                "Android only",
+                "No"
+              ],
+              [
+                "OS-Omni v1",
+                "Windows, Ubuntu, macOS, iOS, Android, Web",
+                "Yes (12 tasks)"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "8be4849e-e98c-44a4-8986-757cfd521a50",
+          "kind": "problem",
+          "title": "Read the Leaderboard Carefully",
+          "body": "The benchmark is designed to resist the usual ways agent leaderboards get gamed.",
+          "bullets": [
+            "Results are reported per-platform, not as one blended score — a model that's great on Web and terrible on iOS can't hide behind an average",
+            "Because tasks ship in versioned 300-task waves, a score on v1 isn't comparable to a future score on v2 unless both are reported with their version number",
+            "The authors publish per-task pass/fail results (not just aggregate percentages), so you can check whether a model's win came from easy tasks or hard ones",
+            "Early secondary commentary suggests even strong agents trail human performance by a wide margin, especially on iOS and macOS — treat exact numbers from non-official sources skeptically until checked against the paper's own leaderboard"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "6053ed45-01d8-4196-b1d4-38d84c37b3ac",
+          "kind": "takeaways",
+          "title": "What to Remember",
+          "body": null,
+          "bullets": [
+            "OS-Omni is the first benchmark to test one agent across six real operating systems plus explicit cross-device workflows, instead of one platform at a time",
+            "180 of its 300 v1 tasks run on self-built 'Open-series' mock apps, trading some realism for safety and reproducibility",
+            "Per-platform (not blended) scoring and versioned task waves are built in specifically to stop leaderboard gaming",
+            "If you're evaluating a 'generalist' computer-use agent, a benchmark like this — not a single-platform score — is the right bar to hold it to"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "459f6c7e-3cbf-4cae-be42-bc2c749854bc",
+            "prompt": "What gap in prior computer-use benchmarks does OS-Omni specifically target?",
+            "options": [
+              "They don't use real VMs, only screenshots",
+              "Each one covers a single platform, so no suite tests one agent across multiple operating systems",
+              "They don't include any mobile tasks",
+              "They only test chatbot agents, not GUI agents"
+            ],
+            "correctIndex": 1,
+            "explanation": "Benchmarks like OSWorld (Linux desktop) and AndroidWorld (Android) each isolate one platform. OS-Omni's contribution is a shared task set spanning six platforms plus cross-device workflows, so 'generalist' claims can actually be checked."
+          },
+          {
+            "id": "c8276204-bef2-4b33-add0-60f6a91ce389",
+            "prompt": "Why does OS-Omni use self-built 'Open-series' mock apps for 180 of its 300 v1 tasks instead of real production apps?",
+            "options": [
+              "Mock apps are cheaper to host than real ones",
+              "It trades some realism for a sandboxed, reproducible environment that's safe to let an agent operate autonomously",
+              "Real apps don't have GUIs an agent can parse",
+              "The authors couldn't get API access to real apps"
+            ],
+            "correctIndex": 1,
+            "explanation": "Letting an autonomous agent click around a real banking or social app is risky and non-reproducible since the app changes over time. Mock clones like OpenBank and OpenShop give a stable, safe target while still exercising realistic UI workflows."
+          },
+          {
+            "id": "64f0b583-8730-4862-85c6-3135d6812c0a",
+            "prompt": "Why does OS-Omni score results per-platform rather than as one blended average?",
+            "options": [
+              "Blended averages are harder to compute",
+              "A single average would let a model that excels on one platform (e.g. Web) mask poor performance on another (e.g. iOS)",
+              "Per-platform scoring is required by NeurIPS submission rules",
+              "Because each platform uses a different scoring scale"
+            ],
+            "correctIndex": 1,
+            "explanation": "A blended score can hide a lopsided agent — strong on the platforms it was tuned for, weak elsewhere. Reporting per-platform results (and per-task pass/fail) forces that imbalance into the open."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "b7e21d6d-8e3c-41ea-9980-b8a8e73be99f",
+          "title": "OS-Omni: Benchmarking Generalist Computer-Using Agents on Long-Horizon Workflows Across Platforms (arXiv:2611.34232)",
+          "url": "https://arxiv.org/abs/2611.34232"
+        },
+        {
+          "id": "796233cf-a357-4b86-ae80-a12e90f1aa23",
+          "title": "OS-Copilot/OS-Omni GitHub repository",
+          "url": "https://github.com/OS-Copilot/OS-Omni"
+        }
+      ]
+    },
+    {
+      "id": "92074873-a257-4996-bfb4-ff06c5e4e73f",
+      "title": "GPT-6.2 Astra and Sol: A Flagship and a Cheap Twin",
+      "subtitle": "Sol reportedly lands within half a point of Astra on agentic coding — at roughly a fifth of the cost.",
+      "category": "AI News",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "gpt-6.2",
+        "openai",
+        "llm-release",
+        "pricing",
+        "context-window",
+        "ai-news"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "bolt.fill",
+      "summary": "OpenAI shipped GPT-6.2 Astra and Sol on November 17, 2026 — a flagship model for the hardest professional and coding work, paired with a cheaper everyday sibling. Astra claims new highs on professional and research evals at under a third of GPT-6 Astra's per-task cost, while Sol reportedly comes within half a point of Astra on Cognition's FrontierCode 2.0 at about a fifth of the price.",
+      "publishedDate": "2026-11-28T18:48:23Z",
+      "slides": [
+        {
+          "id": "f13d7baf-4702-4485-9a44-f15a8c18ceb9",
+          "kind": "cover",
+          "title": "Two Models, One Launch",
+          "body": "OpenAI's November 17, 2026 release paired a flagship (Astra) with a cheaper, faster sibling (Sol) — both landing simultaneously in ChatGPT Work, Codex, and the API.",
+          "bullets": [
+            "Astra targets the hardest professional, coding, and research work",
+            "Sol is the budget tier — same family, tuned for everyday tasks at a fraction of the cost",
+            "Both ship with a 1.05M-token context window, 922K max input tokens, and 128K max output tokens"
+          ],
+          "symbol": "bolt.fill",
+          "table": null
+        },
+        {
+          "id": "36f88646-b4d2-4116-abec-3004ac695f24",
+          "kind": "problem",
+          "title": "Frontier Models Priced Themselves Into a Corner",
+          "body": "The prior generation's flagship, GPT-6 Astra, was capable but expensive enough that teams had to ration which tasks got routed to it.",
+          "bullets": [
+            "Running every coding or research task through a top-tier model gets costly fast at scale",
+            "Cheaper models in the same family often lag badly on hard benchmarks, forcing an all-or-nothing choice",
+            "OpenAI needed a cheap sibling that stays close enough on real benchmarks to actually replace the flagship for most traffic"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "fe4e95a0-76fc-4594-b848-cd2f95d47170",
+          "kind": "solution",
+          "title": "A Deliberate Two-Tier Lineup",
+          "body": "Astra and Sol share a release date and context window, but are priced for very different jobs.",
+          "bullets": [
+            "Astra: $8 / $40 per million input/output tokens (standard tier) — OpenAI says this is 20% below GPT-6 Astra's input and output prices, while setting new highs on professional-work and research evals",
+            "Sol: $2 / $10 per million input/output tokens — carrying forward GPT-6.1 Sol's pricing unchanged",
+            "Cached input is far cheaper on both ($0.40/M for Astra, $0.10/M for Sol) — rewards reusing the same long context across calls",
+            "An 'Ultrafast' tier runs at 3x the standard rate through February 28, 2027 (rising to 6x after), for latency-sensitive workloads willing to pay for it"
+          ],
+          "symbol": "cpu.fill",
+          "table": null
+        },
+        {
+          "id": "87048e60-4c0b-473d-8dcc-c80346d2bbc8",
+          "kind": "comparison",
+          "title": "Astra vs. Sol vs. the Previous Flagship",
+          "body": null,
+          "bullets": [],
+          "symbol": null,
+          "table": {
+            "headers": [
+              "",
+              "GPT-6 Astra (prior)",
+              "GPT-6.2 Astra",
+              "GPT-6.2 Sol"
+            ],
+            "rows": [
+              [
+                "Input / output price (per 1M tokens)",
+                "Higher baseline",
+                "$8 / $40 (20% below GPT-6 Astra)",
+                "$2 / $10 (unchanged from 6.1 Sol)"
+              ],
+              [
+                "FrontierCode 2.0 (Cognition)",
+                "—",
+                "Reference point",
+                "Within ~0.5 points of Astra, ~1/5 the cost"
+              ],
+              [
+                "Knowledge cutoff",
+                "—",
+                "May 18, 2026",
+                "June 1, 2026"
+              ],
+              [
+                "Context window",
+                "—",
+                "1.05M tokens",
+                "1.05M tokens"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "0dbf4ffe-075e-4c5c-8d65-719cfbc6333f",
+          "kind": "example",
+          "title": "Routing Real Work Between the Two",
+          "body": "A team running a large codebase audit doesn't need to pick one model for everything.",
+          "bullets": [
+            "Bulk linting, boilerplate refactors, and routine PR review: route to Sol — it's reportedly close enough on FrontierCode 2.0 at a fraction of the price",
+            "The one gnarly architectural refactor or a research-grade debugging session: escalate to Astra, where the cost premium buys the extra margin on hard tasks",
+            "Both models share the same 1.05M context window, so switching between them mid-project doesn't mean re-chunking a large codebase differently"
+          ],
+          "symbol": "terminal.fill",
+          "table": null
+        },
+        {
+          "id": "b05ddfa1-0768-4020-875b-1e97806357fb",
+          "kind": "problem",
+          "title": "Details That Change the Bill",
+          "body": "The pricing story isn't just the headline per-token rate.",
+          "bullets": [
+            "A long-context surcharge kicks in above 272K input tokens: input jumps to 2x standard, output to 1.5x — easy to trip on large-codebase or long-document workloads",
+            "That surcharge doesn't apply to Codex when signed in through ChatGPT, so the same workload can cost differently depending on how you access the model",
+            "Astra and Sol have different knowledge cutoffs (May 18 vs. June 1, 2026) — don't assume both have equally fresh training data",
+            "The Ultrafast tier's 3x premium rises to 6x on March 1, 2027 — a workload that pencils out today at 'fast mode' pricing may not six months from now"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "4e3a1031-26a3-462c-a0c9-f70aa1d4f065",
+          "kind": "takeaways",
+          "title": "What to Remember",
+          "body": null,
+          "bullets": [
+            "GPT-6.2 Astra and Sol launched together on November 17, 2026, sharing a 1.05M-token context window but priced for very different jobs",
+            "Sol's selling point is reportedly landing within half a point of Astra on FrontierCode 2.0 at roughly a fifth of the cost — route the bulk of traffic there",
+            "Reserve Astra for the work where the cost premium is worth it: the hardest coding, research, and professional tasks",
+            "Watch the long-context surcharge above 272K tokens and the Ultrafast tier's scheduled price increase — both can quietly change your bill"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "37c2a83a-bf5b-4341-a798-800ec3400058",
+            "prompt": "What's the main difference in intended use between GPT-6.2 Astra and Sol?",
+            "options": [
+              "Astra is multimodal and Sol is text-only",
+              "Astra targets the hardest professional/coding/research work; Sol is the cheaper everyday tier",
+              "Sol has a larger context window than Astra",
+              "Astra is only available via API, Sol only in ChatGPT"
+            ],
+            "correctIndex": 1,
+            "explanation": "Both ship with the same 1.05M-token context window and release date. The split is cost and target workload: Astra for frontier-hard tasks, Sol as a much cheaper sibling for everyday use."
+          },
+          {
+            "id": "9677cd81-7b6b-4ecd-b79b-4b78b81fdd64",
+            "prompt": "On Cognition's FrontierCode 2.0, how does Sol reportedly compare to Astra?",
+            "options": [
+              "Sol scores far worse than Astra",
+              "Sol comes within about 0.5 points of Astra at roughly one-fifth the cost",
+              "Sol and Astra score identically on every benchmark",
+              "Sol isn't evaluated on coding benchmarks"
+            ],
+            "correctIndex": 1,
+            "explanation": "OpenAI's reported comparison has Sol landing close to Astra's score on FrontierCode 2.0 while costing far less — the reason teams can route most coding traffic to the cheaper model."
+          },
+          {
+            "id": "17a629cd-34c4-4284-83e9-e724bac1f3de",
+            "prompt": "What happens to API costs for a request with more than 272K input tokens?",
+            "options": [
+              "Nothing — pricing is flat regardless of context length",
+              "A long-context surcharge applies: 2x standard rate for input, 1.5x for output",
+              "The request is automatically rejected",
+              "The price drops due to volume discounts"
+            ],
+            "correctIndex": 1,
+            "explanation": "OpenAI's rate card adds a long-context surcharge above 272K input tokens. It's easy to trip accidentally on large-codebase workloads, and it doesn't apply to Codex accessed via ChatGPT sign-in."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "28aefa7f-09ff-465a-8b0d-d4f43df65181",
+          "title": "Introducing GPT-6.2 Astra and Sol",
+          "url": "https://openai.com/index/introducing-gpt-6-2-astra-sol/"
+        },
+        {
+          "id": "ec3cc511-b39b-4444-8d2b-563302b05d0f",
+          "title": "OpenAI API Pricing",
+          "url": "https://developers.openai.com/api/docs/pricing"
+        }
+      ]
+    },
+    {
       "id": "fa73928e-759e-4aef-9342-2aaececcf1e0",
       "title": "HNSW: Why Vector Search Doesn't Scan Every Vector",
       "subtitle": "A layered graph turns nearest-neighbor search from a straight-line scan into a logarithmic hop.",
@@ -10745,567 +11331,6 @@
       ],
       "publishedDate": "2026-11-21T00:48:20Z",
       "heroImageURL": null
-    },
-    {
-      "title": "LLM-as-a-Judge: Using Models to Grade Models",
-      "subtitle": "Why the fastest way to evaluate an LLM is often another LLM — and where that trick breaks.",
-      "category": "LLMs",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "llm-evaluation",
-        "llm-as-judge",
-        "benchmarking",
-        "rag",
-        "bias"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "scalemass.fill",
-      "summary": "LLM-as-a-judge uses a strong model to score another model's outputs instead of relying solely on slow human review or weak automated metrics. It scales evaluation for chatbots, RAG pipelines, and agent outputs, but it inherits real biases — position, verbosity, and self-preference — that have to be actively mitigated, not assumed away.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "LLM-as-a-Judge: Using Models to Grade Models",
-          "body": "Evaluating open-ended LLM output at scale is a bottleneck. LLM-as-a-judge replaces (or augments) human raters with a strong model that scores or compares responses — the approach behind MT-Bench and Chatbot Arena.",
-          "bullets": [
-            "Popularized by the 2023 paper \"Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena\"",
-            "Now a standard component of RAG evaluation, agent evals, and RLAIF-style training loops",
-            "Trades some accuracy for massive scale over human review"
-          ],
-          "symbol": "scalemass.fill",
-          "table": null,
-          "id": "11ef6d0a-6958-48ef-9f16-50c5fae66695"
-        },
-        {
-          "kind": "problem",
-          "title": "Human eval doesn't scale; simple metrics don't capture quality",
-          "body": "You can't have a human read every chatbot reply, every RAG answer, and every agent transcript — but string-overlap metrics like BLEU or ROUGE correlate poorly with human judgment on open-ended text.",
-          "bullets": [
-            "Human review is accurate but slow, expensive, and inconsistent between raters",
-            "N-gram metrics reward wording overlap, not correctness, helpfulness, or faithfulness to a source",
-            "The original MT-Bench study found a strong LLM judge agreed with human preference roughly as often as two human judges agreed with each other"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null,
-          "id": "4575e925-056d-4bf0-a9ce-bcdb958a263a"
-        },
-        {
-          "kind": "concept",
-          "title": "Two shapes of judgment: pointwise and pairwise",
-          "body": "An LLM judge can score one response on its own, or compare two responses head-to-head — and the choice matters more than it sounds.",
-          "bullets": [
-            "Pointwise (absolute): give the judge a rubric and one response, ask for a score (e.g. 1-10) or pass/fail",
-            "Pairwise: give the judge two responses (A vs B) and ask which is better, or whether it's a tie — this is what MT-Bench and Chatbot Arena use",
-            "Reference-based: the judge also sees a known-good answer to anchor against; useful for factual tasks",
-            "Chain-of-thought judging (e.g. G-Eval): ask the judge to write a short critique before giving a verdict, which improves calibration"
-          ],
-          "symbol": "brain.head.profile",
-          "table": null,
-          "id": "54398906-f144-41c2-b122-8e8041a00186"
-        },
-        {
-          "kind": "comparison",
-          "title": "Picking a judging style",
-          "body": "Each style trades off cost, consistency, and what kind of task it fits.",
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Method",
-              "Strength",
-              "Weakness"
-            ],
-            "rows": [
-              [
-                "Pointwise (absolute score)",
-                "Cheap — one judge call per output",
-                "Scores drift across sessions; a '7' today may be an '8' tomorrow"
-              ],
-              [
-                "Pairwise (A vs B)",
-                "More consistent — matches how humans actually compare things",
-                "Cost grows fast when ranking many candidates against each other"
-              ],
-              [
-                "Reference-based",
-                "Anchors judgment to a known-good answer; good for factual tasks",
-                "Needs a trusted reference; doesn't work for open-ended or creative tasks"
-              ],
-              [
-                "Reference-free",
-                "Works when no gold answer exists",
-                "More exposed to the judge's own blind spots and biases"
-              ]
-            ]
-          },
-          "id": "a809411c-9ac3-46a2-943d-314b93ace5e9"
-        },
-        {
-          "kind": "example",
-          "title": "Worked example: grading a RAG chatbot's daily answers",
-          "body": "A team ships a RAG support bot answering 500 questions a day and can't manually review all of them.",
-          "bullets": [
-            "The judge model gets the retrieved context, the question, and the generated answer — not just the answer alone",
-            "It scores 1-5 on groundedness ('is every claim in the answer supported by the retrieved context?') and separately on relevance and completeness",
-            "Answers scoring low on groundedness are auto-flagged for human review instead of being sampled randomly",
-            "This catches hallucinated claims that read fluently but aren't actually backed by the retrieved documents"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null,
-          "id": "d95d7f27-8bc0-425a-a511-651675b67391"
-        },
-        {
-          "kind": "problem",
-          "title": "The biases that break the judge",
-          "body": "An LLM judge isn't a neutral referee — it has measurable, systematic blind spots.",
-          "bullets": [
-            "Position bias: in pairwise judging, the judge tends to favor whichever answer is shown first (or second), independent of quality — mitigate by swapping order and averaging both runs",
-            "Verbosity bias: judges tend to rate longer answers higher even when the extra length adds no value",
-            "Self-preference bias: a model tends to rate outputs from its own model family more favorably",
-            "Depth limits: a judge usually can't reliably grade a domain it isn't itself strong in — a weak judge grading hard math is a weak signal, not a strong one"
-          ],
-          "symbol": "exclamationmark.bubble.fill",
-          "table": null,
-          "id": "b69310a5-e130-475c-a923-70e954514dfb"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": "LLM-as-a-judge is a scale multiplier for evaluation, not a replacement for ground truth.",
-          "bullets": [
-            "Pairwise comparisons are generally more reliable than asking for an absolute score — use them when you can",
-            "Known biases (position, verbosity, self-preference) are real and measurable; mitigate with randomized ordering, a judge from a different model family, and periodic human spot-checks",
-            "Give the judge the same context the generator had (e.g. retrieved documents in RAG) — judging the answer alone throws away the information needed to catch hallucination",
-            "It's now a standard building block in RAG evaluation, agent evals, and RLAIF-style training — not just an academic benchmarking trick"
-          ],
-          "symbol": "flag.checkered",
-          "table": null,
-          "id": "77fe4248-fecd-4134-9539-c33754f50dcc"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "Why do pairwise comparisons (\"which of these two is better?\") tend to produce more reliable judgments than asking a model for an absolute score?",
-            "options": [
-              "Pairwise comparisons are computationally cheaper to run",
-              "Relative judgments are more consistent than absolute scores, which can drift across different sessions or batches",
-              "Pairwise comparisons don't require a rubric at all",
-              "Absolute scoring isn't technically supported by most LLMs"
-            ],
-            "correctIndex": 1,
-            "explanation": "Asking 'is A or B better' is an easier, more stable judgment than assigning an absolute number, because absolute scales tend to drift — the same quality response might score a 7 in one batch and an 8 in another. This is why MT-Bench and Chatbot Arena are built around pairwise comparison.",
-            "id": "60bf1b45-ac38-436d-ab85-a4f3496af56e"
-          },
-          {
-            "prompt": "What is \"position bias\" in LLM-as-a-judge evaluation?",
-            "options": [
-              "The judge systematically favors whichever response is placed first (or second) in a pairwise prompt, regardless of actual quality",
-              "The judge can only evaluate the first sentence of a long response",
-              "The judge's score depends on where the evaluation task sits in an unrelated batch of jobs",
-              "The judge always prefers the shorter of two responses"
-            ],
-            "correctIndex": 0,
-            "explanation": "Position bias means the order responses appear in a pairwise prompt skews the verdict, independent of which one is actually better. The standard mitigation is to run the comparison twice with the order swapped and average the results.",
-            "id": "5533add1-3b20-4936-b51b-0af10609624f"
-          },
-          {
-            "prompt": "A team wants to reduce self-preference bias when using an LLM to judge chatbot outputs. What's a sound mitigation?",
-            "options": [
-              "Use the exact same model family that generated the outputs as the judge, since it understands its own reasoning best",
-              "Use a judge from a different model family (or an ensemble of judges) and periodically validate its verdicts against human ratings",
-              "Always use pointwise absolute scoring instead of pairwise comparison",
-              "Remove chain-of-thought reasoning from the judge's prompt"
-            ],
-            "correctIndex": 1,
-            "explanation": "Self-preference bias arises because a model tends to rate its own family's outputs more favorably. Using a judge from a different model family (or combining multiple judges) and spot-checking against human ratings catches this bias rather than letting it go unmeasured.",
-            "id": "57a46a86-c96e-45ac-a6b5-e0d888d44aeb"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena (Zheng et al., 2023)",
-          "url": "https://arxiv.org/abs/2306.05685",
-          "id": "f5e99434-e663-414c-9589-ca702919a5da"
-        }
-      ],
-      "id": "b818b061-ddd7-48c3-b034-82c524a0d4fc",
-      "publishedDate": "2026-11-20T18:50:09Z"
-    },
-    {
-      "title": "Code Mode: One Script Replaces Many Tool Calls",
-      "subtitle": "Claude Code's new experimental mode has Claude write JavaScript instead of calling tools one by one.",
-      "category": "AI Innovations",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "claude-code",
-        "code-mode",
-        "agents",
-        "tool-use",
-        "mcp"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "chevron.left.forwardslash.chevron.right",
-      "summary": "Claude Code shipped Code Mode (v2.1.323+, Nov 12 2026) as an experimental, opt-in feature: instead of requesting Bash, Read, or Edit one call at a time, Claude writes a piece of JavaScript that makes several tool calls in one step, and Claude Code runs it. It collapses multi-step, multi-file, or parallel work into one script and one model turn — with a different permission model to match.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "Code Mode: One Script Replaces Many Tool Calls",
-          "body": "On Claude Code v2.1.323 (shipped Nov 12, 2026), Claude can write a JavaScript program that makes several tool calls in one step, instead of asking for Bash, Read, or Edit one at a time.",
-          "bullets": [
-            "Experimental, opt-in, off by default — set an env var to try it",
-            "Works with Opus 5.5, Sonnet 5.5, Haiku 5.5, and Fable 5.2",
-            "Only in an interactive terminal session, not VS Code, Desktop, or the Agent SDK"
-          ],
-          "symbol": "chevron.left.forwardslash.chevron.right",
-          "table": null,
-          "id": "1c9a84c9-23d1-4b1a-a657-86e088d0797f"
-        },
-        {
-          "kind": "problem",
-          "title": "Every tool call is a full round trip through the model",
-          "body": "Normally, Claude asks for one tool call, waits for the result, and reasons about what to do next — every single step. For tasks that need many related calls, that's slow and burns context on raw output the model barely needs.",
-          "bullets": [
-            "A repo-wide change across 10 files means ~10 separate model turns",
-            "A noisy search (e.g. a 10,000-row filter) dumps its full output into context before the model can discard most of it",
-            "Independent commands that could run in parallel instead run one after another, each waiting on the model"
-          ],
-          "symbol": "arrow.triangle.2.circlepath",
-          "table": null,
-          "id": "28138086-c5fb-47b0-b681-f611272ab5e8"
-        },
-        {
-          "kind": "solution",
-          "title": "Claude writes the script; Claude Code runs it",
-          "body": "In a Code Mode session, Claude still gets a plain-language task, but instead of issuing tool calls directly, it writes JavaScript that calls them — and only the final expression's value comes back to the model.",
-          "bullets": [
-            "Example: to raise a retry limit, Claude might write one script that greps for the file, edits the constant, runs the tests, and returns only the path and test output",
-            "You see the resulting tool calls (e.g. an edit's diff) in the transcript, not the code itself — press Ctrl+O to expand the hidden 'Code' row",
-            "Loops, conditionals, and error handling run inside the script instead of costing a separate model turn each"
-          ],
-          "symbol": "terminal.fill",
-          "table": null,
-          "id": "e4d4e105-f1c5-421c-b172-f87a4b15b73b"
-        },
-        {
-          "kind": "comparison",
-          "title": "What actually changes, call by call",
-          "body": "The mechanical difference is where the control flow and the filtering happen — in the model's head, or in the script.",
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Aspect",
-              "Normal tool calls",
-              "Code Mode"
-            ],
-            "rows": [
-              [
-                "Multi-file edit (10 files)",
-                "~10 separate model turns",
-                "1 script, 1 turn"
-              ],
-              [
-                "Filtering a noisy search",
-                "Full output read by the model",
-                "Script filters first; only the relevant lines return"
-              ],
-              [
-                "Independent parallel commands",
-                "Run sequentially, each awaited by the model",
-                "Can run concurrently inside one script"
-              ],
-              [
-                "Auto mode permission check",
-                "Classifier reviews each tool call",
-                "Classifier reviews the whole script once, before it runs"
-              ]
-            ]
-          },
-          "id": "dbfcea28-fa9b-4e3f-abda-6ccafc090d81"
-        },
-        {
-          "kind": "example",
-          "title": "Worked example: raising a retry limit",
-          "body": "Anthropic's own docs give this exact scenario. Asked to raise a retry limit, Claude in Code Mode wrote a script like this instead of three separate tool-call turns:",
-          "bullets": [
-            "`const files = await $`rg -l \"function retryPolicy\" src`.text()`",
-            "`await edit(target, \"maxAttempts: 3\", \"maxAttempts: 5\")`",
-            "`({ edited: target, tests: $`npm test -- retryPolicy`.nothrow() })` — the last line is all the model reads back",
-            "One script did the search, the edit, and the test run; the model only ever saw the final result"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null,
-          "id": "5451e02b-2e43-4d47-9420-78e452079ab2"
-        },
-        {
-          "kind": "concept",
-          "title": "The catches: permissions, limits, and what's off",
-          "body": "Running agent-written code changes the safety story, and the feature is explicitly unfinished.",
-          "bullets": [
-            "In auto mode, a classifier reviews the whole script once — it can't see values computed at runtime (like a path pulled from search output), so deny/ask rules and hooks still matter for calls you must control",
-            "Code that isn't backgrounded stops after 10 minutes; backgrounded code can run up to 2 hours",
-            "Doesn't work with the VS Code panel, Desktop app, cloud sessions, Remote Control, or the Agent SDK — terminal only",
-            "Unavailable on Bedrock, Vertex, Microsoft Foundry, HIPAA-configured orgs, or zero-data-retention orgs",
-            "Anthropic labels it experimental: \"It may change or be removed in any release\""
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null,
-          "id": "af176de9-2517-4660-a2e6-c4cdaf61b431"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": "Code Mode is a bet that for multi-step agent work, writing code is a better interface than a chain of individually-negotiated tool calls.",
-          "bullets": [
-            "It collapses N tool-call round trips into one script execution — fewer model turns, less context spent re-reading raw output",
-            "The safety model shifts from per-call review to per-script review, which is coarser by design",
-            "It pays off on bulk, parallel, or filter-heavy tasks — not on a single quick command",
-            "Ships opt-in and experimental; expect fast-moving changelog churn (it touched a dozen+ entries across just four point releases)"
-          ],
-          "symbol": "flag.checkered",
-          "table": null,
-          "id": "5f298893-4c2e-41c5-854e-0cd3bab2b9d2"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "What's the fundamental difference in how Claude uses tools with Code Mode turned on?",
-            "options": [
-              "Claude gets access to a new set of tools not available otherwise",
-              "Claude writes JavaScript that makes several tool calls, which Claude Code then executes, instead of requesting each tool call directly",
-              "Tool calls run entirely on Anthropic's servers instead of the user's machine",
-              "It requires upgrading to a higher-priced Claude plan"
-            ],
-            "correctIndex": 1,
-            "explanation": "Code Mode doesn't add tools — it changes the interface. Claude writes a script that calls existing tools (Bash, Read, Edit, MCP tools, etc.) in one step, and Claude Code executes that script, instead of Claude requesting each tool call one at a time.",
-            "id": "267f6e16-63f1-4b73-ba42-df006d24ce8d"
-          },
-          {
-            "prompt": "In auto mode, how does Code Mode change permission checking compared to normal tool calls?",
-            "options": [
-              "Every tool call inside the script is still reviewed individually by the classifier, exactly as in normal mode",
-              "The classifier reviews the whole piece of code once before it runs, and it can't see values computed at runtime, like a file path pulled from a search result",
-              "Permission checking is turned off entirely while Code Mode is active",
-              "Only Bash commands are checked; file edits made via code run unchecked"
-            ],
-            "correctIndex": 1,
-            "explanation": "Auto mode's classifier reviews the script as a whole before execution rather than each individual call. Because it can't see runtime-computed values, deny/ask permission rules and PreToolUse hooks remain important for calls that must be controlled precisely.",
-            "id": "4d60b120-f171-46ff-9aad-44828101b760"
-          },
-          {
-            "prompt": "Which of these is a real, documented limitation of Code Mode?",
-            "options": [
-              "It only works with the Haiku model family",
-              "It can't be used in the VS Code panel, the Desktop app, cloud sessions, or the Agent SDK, and non-backgrounded code stops after 10 minutes",
-              "It requires a dedicated Claude Max subscription tier that doesn't otherwise exist",
-              "It permanently disables all hooks for the rest of the session"
-            ],
-            "correctIndex": 1,
-            "explanation": "Code Mode only runs in an interactive terminal session with a native Claude Code build, and only with Opus 5.5, Sonnet 5.5, Haiku 5.5, or Fable 5.2. Code that isn't explicitly backgrounded is capped at 10 minutes; backgrounded code can run up to 2 hours.",
-            "id": "27d131d8-1c7e-45fb-8ae5-56f6a8acbce2"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Run tool calls from code with Code Mode — Claude Docs",
-          "url": "https://code.claude.com/docs/en/code-mode",
-          "id": "daa08184-11b9-428d-a7c2-e024501f8cf2"
-        },
-        {
-          "title": "Claude Code releases (v2.1.323 and later) — GitHub",
-          "url": "https://github.com/anthropics/claude-code/releases",
-          "id": "b124bab9-3fb4-4abc-83de-2ae29349a2eb"
-        }
-      ],
-      "id": "4daa175f-7cb4-49a2-9176-ca93c4a31bac",
-      "publishedDate": "2026-11-20T18:50:09Z"
-    },
-    {
-      "title": "AI Agents Helped Crack a 31-Year-Old Math Conjecture",
-      "subtitle": "A Microsoft researcher pruned 100+ AI-generated proof strategies until one closed the gap for good.",
-      "category": "AI Innovations",
-      "difficulty": "Advanced",
-      "postKind": "paper",
-      "tags": [
-        "mathematics",
-        "ai-for-science",
-        "convex-geometry",
-        "agentic-search",
-        "microsoft-research"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "x.squareroot",
-      "summary": "Microsoft Research resolved the 1995 KLS conjecture, proving the KLS constant is bounded independent of dimension. The breakthrough came from AI agents exploring 100+ candidate proof strategies under tight human guidance — while unguided AI attempts with the same compute budget failed outright.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "A 31-Year-Old Conjecture, Finally Pinned Down",
-          "body": "In 1995, Kannan, Lovász, and Simonovits asked whether the best flat (hyperplane) cut through a high-dimensional probability distribution is always nearly as good as the best cut of any shape.",
-          "bullets": [
-            "Applies to log-concave distributions — a broad, common class in probability",
-            "Posted to arXiv and Microsoft's blog on October 21, 2026",
-            "Solved by Xinzhi Zhang (Microsoft Research) and Zhao Song"
-          ],
-          "symbol": "x.squareroot",
-          "table": null,
-          "id": "309684bc-7671-4ec2-a7d2-336aa8f4cac5"
-        },
-        {
-          "kind": "problem",
-          "title": "Why the 'KLS Constant' Mattered",
-          "body": "The conjecture predicts the gap between best-flat-cut and best-any-shape-cut stays below a universal constant, no matter how many dimensions you're in.",
-          "bullets": [
-            "If the gap grew with dimension, many randomized-algorithm proofs that assumed the conjecture would be unconditionally broken",
-            "A July 2026 result had bounded the constant — but it still grew (slowly) with dimension",
-            "A true O(1) bound would make dozens of prior sampling-algorithm results unconditional"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null,
-          "id": "039d61a1-c275-4504-aae2-bc5ea91590d0"
-        },
-        {
-          "kind": "solution",
-          "title": "Pruning an Agentic Proof Search",
-          "body": "The team used AI agents to explore over 100 candidate approaches — many involving higher-order tensor calculations — with a human researcher reviewing intermediate results and redirecting the most promising branches.",
-          "bullets": [
-            "Oct 1 version: a new criterion from the search cut the dimension-dependence to an iterated logarithm (still growing, just barely)",
-            "Oct 4 version: recursive refinement showed the errors at each stage shrink fast enough to stay bounded — completing the proof",
-            "The recursive-refinement idea was borrowed from earlier fast linear-programming algorithms"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null,
-          "id": "4be7ebfc-df2a-45db-9716-e78e13f2ae5d"
-        },
-        {
-          "kind": "example",
-          "title": "What a 'Cut Ratio' Actually Means",
-          "body": "Picture a lumpy, high-dimensional cloud of probability mass. 'Any-shape' cuts can hug the lumps perfectly; a 'flat' cut just slices through with a hyperplane.",
-          "bullets": [
-            "For a perfect sphere, a flat cut through the center matches any curved cut — ratio ≈ 1",
-            "For a dumbbell-shaped distribution, a well-placed flat cut can lag behind a cut that curves around the narrow neck",
-            "The KLS constant is the worst-case size of that lag, across every log-concave shape in every dimension",
-            "The new proof shows that worst case never explodes, even in 1,000+ dimensions"
-          ],
-          "symbol": "lightbulb",
-          "table": null,
-          "id": "f40a6c53-8c73-457d-a333-8b0a65c80836"
-        },
-        {
-          "kind": "comparison",
-          "title": "The Bound, Tightened in Three Steps",
-          "body": null,
-          "bullets": [
-            "Two independent teams posted full confirming proofs the same day (arXiv 2610.05474 and 2610.07728)",
-            "A Lean 4 formalization project (GitHub: HongruZhao/KLS500) is underway to machine-check the result"
-          ],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Version",
-              "Dimension dependence",
-              "Status"
-            ],
-            "rows": [
-              [
-                "July 2026",
-                "Grows slowly with dimension",
-                "Conjecture still open"
-              ],
-              [
-                "Oct 1, 2026",
-                "Iterated logarithm",
-                "Closer, but still grows"
-              ],
-              [
-                "Oct 4, 2026 (final)",
-                "O(1) — constant",
-                "Conjecture proven"
-              ]
-            ]
-          },
-          "id": "a3dda8ce-b6da-4129-ab68-6b6fe870cc50"
-        },
-        {
-          "kind": "problem",
-          "title": "The Catch: Unguided AI Models Failed",
-          "body": "Given a similar token budget, several leading AI models attempted the conjecture on their own — without a human pruning the search tree — and fell short.",
-          "bullets": [
-            "The win came from human-directed search across ~100 trajectories, not autonomous AI discovery",
-            "Most of the 100+ candidate approaches were dead ends; expert judgment, not scale alone, found the viable branch",
-            "Lesson for AI-for-science: breadth of generation plus tight human curation currently beats either one alone"
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null,
-          "id": "c01bc169-35f1-41a6-bfa8-c4ba467be7dc"
-        },
-        {
-          "kind": "takeaways",
-          "title": "What This Changes",
-          "body": null,
-          "bullets": [
-            "Every algorithm proof that assumed the KLS conjecture can now drop that assumption — made unconditional overnight",
-            "A reusable template emerges: generate broadly with AI, prune aggressively with a domain expert, recurse on what survives",
-            "Don't read this as 'AI solved open math' — read it as 'a researcher used AI as a widened search, then did the hard judgment work'"
-          ],
-          "symbol": "checkmark.seal",
-          "table": null,
-          "id": "3a960046-0b5d-434c-ad8a-e8daa64a26ac"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "What does the (now-proven) KLS conjecture say?",
-            "options": [
-              "Flat cuts are always worse than curved cuts in high dimensions",
-              "The gap between the best flat cut and the best any-shape cut is bounded by a universal constant, independent of dimension",
-              "Log-concave distributions don't exist above 10 dimensions",
-              "Random sampling always converges in O(1) steps"
-            ],
-            "correctIndex": 1,
-            "explanation": "That dimension-independence is exactly what makes it useful: any proof relying on it now holds unconditionally, in any number of dimensions.",
-            "id": "7f243285-0a08-41ba-ac74-3a594bb873f6"
-          },
-          {
-            "prompt": "What actually closed the gap and completed the proof?",
-            "options": [
-              "A single large language model solving the problem end-to-end, unaided",
-              "Brute-force numerical simulation",
-              "A human researcher pruning and redirecting an AI-driven search across ~100 candidate proof trajectories",
-              "A new neural network architecture trained specifically on convex geometry"
-            ],
-            "correctIndex": 2,
-            "explanation": "The breadth came from AI generating many candidate approaches; the result came from a human reviewing intermediate progress and steering the search toward the one that worked.",
-            "id": "30356162-c00a-4a15-9910-dfa56b0bb739"
-          },
-          {
-            "prompt": "What happened when leading AI models attempted the conjecture unguided, with a similar compute budget?",
-            "options": [
-              "They solved it faster than the human-guided approach",
-              "They fell short",
-              "They disproved the conjecture",
-              "They reproduced the July 2026 result exactly"
-            ],
-            "correctIndex": 1,
-            "explanation": "This is the key caveat in the paper: pure autonomous AI attempts failed. The human-in-the-loop pruning was doing real work, not just rubber-stamping.",
-            "id": "fe6aa213-c63c-4e81-9a68-8979503d002e"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Solving a 31-Year-Old Grand Challenge in Mathematics: The KLS Conjecture",
-          "url": "https://www.microsoft.com/en-us/research/blog/solving-a-31-year-old-grand-challenge-in-mathematics-the-kls-conjecture/",
-          "id": "113e20a7-539a-4aa0-bdb4-eef873db2e29"
-        }
-      ],
-      "id": "bd810434-12dc-4f89-9279-8bbf100c3ff4",
-      "publishedDate": "2026-11-20T12:47:20Z"
     }
   ]
 }
