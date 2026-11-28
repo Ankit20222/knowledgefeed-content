@@ -1,6 +1,198 @@
 {
   "posts": [
     {
+      "id": "fa73928e-759e-4aef-9342-2aaececcf1e0",
+      "title": "HNSW: Why Vector Search Doesn't Scan Every Vector",
+      "subtitle": "A layered graph turns nearest-neighbor search from a straight-line scan into a logarithmic hop.",
+      "category": "RAG",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "hnsw",
+        "vector-search",
+        "rag",
+        "embeddings",
+        "ann",
+        "indexing"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "point.3.connected.trianglepath.dotted",
+      "summary": "HNSW (Hierarchical Navigable Small World) indexes embeddings as a multi-layer graph so a nearest-neighbor query can greedily hop toward the answer instead of comparing against every vector. It trades a small amount of recall and extra memory for roughly logarithmic query time, but it struggles with heavy deletes and needs its M/efSearch knobs tuned for each workload.",
+      "slides": [
+        {
+          "id": "90340b2f-be3c-4eee-bd16-4d2695a67b9c",
+          "kind": "cover",
+          "title": "Every Vector DB You've Used Is Probably Running This",
+          "body": "Pinecone, Weaviate, Qdrant, pgvector, and Milvus all default to HNSW for approximate nearest-neighbor search over embeddings.",
+          "bullets": [
+            "Published by Malkov & Yashunin (2016/2018) as 'Hierarchical Navigable Small World' graphs",
+            "Builds a layered graph over your vectors once, then reuses it for every query",
+            "Turns a search that's linear in dataset size into one that's close to logarithmic"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted"
+        },
+        {
+          "id": "37074302-b898-4ee5-97cc-28eaeed473e9",
+          "kind": "problem",
+          "title": "Brute-Force kNN Doesn't Survive Scale",
+          "body": "Exact nearest-neighbor search means comparing the query against every stored vector — there's no shortcut without an index.",
+          "bullets": [
+            "Cost per query is O(N × d): N vectors, d dimensions — 10M vectors at 1536 dimensions is ~15 billion multiply-adds per query",
+            "That cost doesn't amortize: every new query pays it again, in full",
+            "Fine for a few thousand rows; untenable for the tens of millions a production RAG index holds",
+            "You need an index that answers 'probably the closest' fast instead of 'definitely the closest' slow"
+          ],
+          "symbol": "exclamationmark.triangle.fill"
+        },
+        {
+          "id": "d9e63ffb-f52e-4ee5-880d-8c540ba1389d",
+          "kind": "solution",
+          "title": "Stack Sparse Graphs Like a Skip List",
+          "body": "HNSW borrows the skip-list idea: a few long-range 'express' layers on top of a dense bottom layer, so search can take big strides before narrowing in.",
+          "bullets": [
+            "Every vector lives in the bottom layer; a shrinking, randomly-sampled fraction also exist in higher layers (probability decays exponentially per layer)",
+            "Each node keeps edges to roughly M nearby nodes per layer (commonly M=16) — more edges means better recall but a bigger graph",
+            "Search starts at the single entry point on the top layer, greedily walks to the closest neighbor, drops down a layer, and repeats until it's crawling the dense bottom layer",
+            "efSearch controls how many candidates are kept in the frontier at each step — bigger efSearch = higher recall, slower query",
+            "efConstruction is the equivalent knob at build time — bigger values build a better-connected (but slower-to-build) graph"
+          ],
+          "symbol": "square.stack.3d.up.fill"
+        },
+        {
+          "id": "90e3caed-b067-446d-bd3d-27a3de1b886c",
+          "kind": "example",
+          "title": "Walking the Graph for One Query",
+          "body": "Say you've indexed 5 million product embeddings in 3 layers and a shopper's query embedding comes in.",
+          "bullets": [
+            "Layer 2 (top, ~200 nodes): greedy hop from the entry point lands near the right neighborhood in 3-4 comparisons",
+            "Layer 1 (~50,000 nodes): the search drops down at that same node and refines, following denser local edges",
+            "Layer 0 (all 5,000,000 nodes): a final local crawl with efSearch=50 candidates returns the top-10 nearest matches",
+            "Total comparisons: a few hundred, not 5 million — and the result is 'approximately' the true top-10, not guaranteed exact"
+          ],
+          "symbol": "arrow.triangle.branch"
+        },
+        {
+          "id": "31a4b429-c649-488d-8fc3-3121a6845410",
+          "kind": "comparison",
+          "title": "Brute Force vs. IVF vs. HNSW",
+          "bullets": [],
+          "table": {
+            "headers": [
+              "",
+              "Brute force",
+              "IVF (clustered)",
+              "HNSW"
+            ],
+            "rows": [
+              [
+                "Query time",
+                "O(N·d), exact",
+                "Sub-linear after clustering",
+                "~O(log N), approximate"
+              ],
+              [
+                "Recall",
+                "100% by definition",
+                "Depends on nprobe",
+                "Typically 90-99%, tunable via efSearch"
+              ],
+              [
+                "Memory",
+                "Just the vectors",
+                "Vectors + centroids",
+                "Vectors + graph edges (often 1.5-2x the raw vector size)"
+              ],
+              [
+                "Build cost",
+                "None",
+                "Train k-means clusters",
+                "Incremental insert, but construction-time ef trades build speed for quality"
+              ],
+              [
+                "Deletes/updates",
+                "Trivial",
+                "Needs re-clustering eventually",
+                "Expensive — most implementations soft-delete and periodically rebuild"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "66ce487d-2256-4dc3-ba54-af13309339b0",
+          "kind": "problem",
+          "title": "Where HNSW Breaks Down",
+          "body": "The speed comes with real costs that bite in specific situations.",
+          "bullets": [
+            "It's approximate — HNSW can and does miss the true nearest neighbor; if you need exact results (e.g. deduplication by exact match), it's the wrong tool",
+            "Deletions don't shrink the graph — removed nodes are typically tombstoned, so a write-heavy, delete-heavy workload degrades until you rebuild the whole index",
+            "Memory is the real bottleneck at scale: graph edges can cost more RAM than the vectors themselves once you're past tens of millions of rows",
+            "Small datasets (low tens of thousands of vectors) often don't need it — brute force on a GPU or even a flat scan can be faster than paying HNSW's build cost"
+          ],
+          "symbol": "exclamationmark.triangle.fill"
+        },
+        {
+          "id": "01a17a8b-d61c-46d4-835d-e268c99dfa41",
+          "kind": "takeaways",
+          "title": "What to Remember",
+          "bullets": [
+            "HNSW makes vector search fast by searching a layered graph greedily instead of comparing against every vector",
+            "M controls graph density, efConstruction controls build-time quality, efSearch controls query-time recall vs. speed — tune efSearch per query if your traffic has mixed accuracy needs",
+            "It trades exactness and delete-friendliness for speed — know that tradeoff before you pick it for a workload with heavy churn",
+            "If your vector DB 'just works' for similarity search, HNSW is very likely the reason"
+          ],
+          "symbol": "checkmark.seal.fill"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "5b9794d7-425f-47a7-8774-dde5acca88db",
+            "prompt": "Why can't brute-force nearest-neighbor search keep up at scale?",
+            "options": [
+              "It only works for text embeddings, not images",
+              "Every query must compare against every stored vector, so cost grows linearly with dataset size",
+              "It requires a GPU to run at all",
+              "It can only return one result per query"
+            ],
+            "correctIndex": 1,
+            "explanation": "Brute force is O(N × d) per query — exact, but every single query pays the full linear cost again. That's fine at a few thousand vectors and untenable at tens of millions."
+          },
+          {
+            "id": "ad3cd19f-4ee8-4227-a536-8726dbff3128",
+            "prompt": "What does raising efSearch do in HNSW?",
+            "options": [
+              "Deletes low-quality vectors from the index",
+              "Increases the candidate frontier kept during search, improving recall at the cost of query speed",
+              "Reduces the number of layers in the graph",
+              "Changes the embedding model used to generate vectors"
+            ],
+            "correctIndex": 1,
+            "explanation": "efSearch is a query-time knob: a larger frontier explores more of the graph before returning results, trading latency for a better chance of finding the true nearest neighbors."
+          },
+          {
+            "id": "b9497994-adf1-49c2-a325-466f6751ef2d",
+            "prompt": "Which scenario is a poor fit for HNSW?",
+            "options": [
+              "A RAG system doing similarity search over millions of document chunks",
+              "A recommendation engine serving approximate matches at low latency",
+              "A workload needing guaranteed-exact matches with heavy, continuous deletions",
+              "A product search feature over a few million embeddings"
+            ],
+            "correctIndex": 2,
+            "explanation": "HNSW is approximate by design and handles deletions poorly — most implementations tombstone removed nodes and need periodic full rebuilds, which makes delete-heavy, exactness-required workloads a bad match."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "5e87d823-aa9a-4675-ab93-2cac0b4ff801",
+          "title": "Efficient and Robust Approximate Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs",
+          "url": "https://arxiv.org/abs/1603.09320"
+        }
+      ],
+      "publishedDate": "2026-11-28T12:46:04Z"
+    },
+    {
       "title": "Direct Preference Optimization: Skip the Reward Model",
       "subtitle": "RLHF's two-stage reward-model-plus-PPO pipeline collapses into one closed-form loss.",
       "category": "LLMs",
@@ -11113,179 +11305,6 @@
         }
       ],
       "id": "bd810434-12dc-4f89-9279-8bbf100c3ff4",
-      "publishedDate": "2026-11-20T12:47:20Z"
-    },
-    {
-      "title": "Quine: Microsoft's New AI World Model for Biology",
-      "subtitle": "It ranked thousands of cancer-cell-reprogramming compounds in a weekend — before a single pipette moved.",
-      "category": "AI Innovations",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "ai-for-science",
-        "biology",
-        "world-model",
-        "drug-discovery",
-        "microsoft-research"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "testtube.2",
-      "summary": "Microsoft Research introduced Quine, an experimental multimodal 'world model' of biology paired with a reasoning harness. In a case study with the Broad Institute, it prioritized thousands of candidate compounds for reprogramming pancreatic cancer cells, with its top picks confirmed in real wet-lab assays — though Microsoft publishes no benchmark numbers and the system is research-only.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "A World Model for Cells, Not Just Language",
-          "body": "Announced September 29, 2026 by Microsoft Research VPs Nicolo Fusi and Jonathan M. Carlson, Quine is explicitly framed as research-only — not a clinical or medical tool.",
-          "bullets": [
-            "A 'multimodal world model of biology' plus an interactive reasoning harness",
-            "Trained jointly across genomics, proteins, chemistry, RNA/cell state, and bioimaging"
-          ],
-          "symbol": "testtube.2",
-          "table": null,
-          "id": "f6216df6-37d6-4165-ab66-7a32510361db"
-        },
-        {
-          "kind": "problem",
-          "title": "Wet-Lab Screening Is Slow and Expensive",
-          "body": "Testing thousands of candidate compounds against a biological hypothesis, one by one, in a real lab can take months — long before you know which ones are worth the effort.",
-          "bullets": [
-            "The bottleneck isn't compute, it's physical experiments: reagents, assays, time",
-            "Quine's pitch: rank candidates computationally first, then spend lab time only on the most promising ones"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null,
-          "id": "a26d568b-082d-47dd-bb74-27e3775d24d1"
-        },
-        {
-          "kind": "architecture",
-          "title": "Two Parts: A World Model and a Harness",
-          "body": null,
-          "bullets": [
-            "World model — learns shared representations that connect sequence, structure, function, cellular state, and imaging data",
-            "Harness — wires the model to orchestration/reasoning models, scientific literature, and lab tools so it can plan, not just predict",
-            "Design philosophy, in Microsoft's words: the model 'doesn't need to be perfect' — it needs to usefully rank candidates for a human to follow up on"
-          ],
-          "symbol": "point.3.connected.trianglepath.dotted",
-          "table": null,
-          "id": "a94ac4a0-ec80-4b9b-a61d-e8c83a005c09"
-        },
-        {
-          "kind": "example",
-          "title": "Case Study: Reprogramming Pancreatic Cancer Cells",
-          "body": "With the Broad Institute of MIT and Harvard, Quine ranked thousands of compounds for their potential to shift pancreatic tumor cells from a 'classical' to a 'basal' state.",
-          "bullets": [
-            "Compound search, prioritization, and selection took about one weekend of compute",
-            "Top-ranked compounds produced the largest real shifts when actually tested in wet-lab assays",
-            "Some of the strongest effects came from compounds with unexpected mechanisms of action",
-            "Quine correctly predicted the reverse shift (basal→classical) would be weaker, and flagged a third phenotype shift that lab tests then confirmed"
-          ],
-          "symbol": "lightbulb",
-          "table": null,
-          "id": "270075e5-10bb-4d95-b4bf-56feb28fb260"
-        },
-        {
-          "kind": "comparison",
-          "title": "What Quine Gives You — and What It Doesn't",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Gives you",
-              "Doesn't give you"
-            ],
-            "rows": [
-              [
-                "Fast computational prioritization of candidates",
-                "Published benchmark numbers or accuracy metrics"
-              ],
-              [
-                "Hypotheses worth testing in days, not months",
-                "Clinical or medical validation"
-              ],
-              [
-                "A harness that connects to literature and lab tools",
-                "Guaranteed-correct predictions — outputs 'may be incomplete or inaccurate'"
-              ]
-            ]
-          },
-          "id": "e1c5ed13-c9fb-4054-8fdb-d52ca1efda6c"
-        },
-        {
-          "kind": "problem",
-          "title": "Reasons to Stay Skeptical",
-          "body": null,
-          "bullets": [
-            "No benchmark names, accuracy figures, model size, or architecture details are public — the compound-ranking claim is a single case study, not a validated benchmark",
-            "Access is initially limited to a small 'Quine Fellows' cohort, so independent replication is scarce right now",
-            "Explicitly research-only: not approved or intended for clinical or medical decisions"
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null,
-          "id": "ffc1f438-0f7c-4ad6-9342-a52191430342"
-        },
-        {
-          "kind": "takeaways",
-          "title": "The Bigger Pattern",
-          "body": null,
-          "bullets": [
-            "World model + reasoning harness is becoming a recognizable template for AI-for-science tools, not just a one-off for biology",
-            "The real value shown here: compressing a multi-month screening process into a weekend of ranking, not replacing the lab confirmation step",
-            "Next up per Microsoft: newer RNA datasets, calibrated confidence estimates, and wider access — possibly via Microsoft Discovery"
-          ],
-          "symbol": "checkmark.seal",
-          "table": null,
-          "id": "a5b22e48-4565-4158-b031-860de8fd308e"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "What are Quine's two main components?",
-            "options": [
-              "An encoder and a decoder",
-              "A world model and an interactive reasoning harness",
-              "A retriever and a generator",
-              "A sensor array and a robotic actuator"
-            ],
-            "correctIndex": 1,
-            "explanation": "The world model learns joint representations across biological data types; the harness connects it to reasoning models, literature, and lab tools so it can be used interactively.",
-            "id": "7268f797-8431-470f-a393-951c51242b27"
-          },
-          {
-            "prompt": "In the pancreatic cancer case study, what took 'about one weekend' instead of months?",
-            "options": [
-              "The full wet-lab confirmation of every compound",
-              "Training the world model from scratch",
-              "The computational search, prioritization, and selection of candidate compounds",
-              "FDA approval of the top candidate"
-            ],
-            "correctIndex": 2,
-            "explanation": "Quine compressed the candidate-ranking step, not the lab work itself — the top picks still had to be confirmed with real wet-lab assays afterward.",
-            "id": "38f480a3-3068-4196-afaa-c781929ecad7"
-          },
-          {
-            "prompt": "What key limitation does Microsoft itself flag about Quine?",
-            "options": [
-              "It only works on genomics data, not proteins or imaging",
-              "Outputs may be incomplete or inaccurate, and it is not intended for clinical or medical use",
-              "It requires no human oversight at any step",
-              "It has already replaced wet-lab validation entirely"
-            ],
-            "correctIndex": 1,
-            "explanation": "Microsoft is explicit that Quine is a research tool for prioritizing hypotheses, not a validated or clinical system — its outputs still need lab confirmation.",
-            "id": "a2b5e5fa-864a-4944-8644-383f76f45486"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Introducing Quine: An AI research system designed for the complexity of biology",
-          "url": "https://www.microsoft.com/en-us/research/blog/introducing-quine-an-ai-research-system-designed-for-the-complexity-of-biology/",
-          "id": "70761a79-1528-4f47-be19-ddc50ab8a0f6"
-        }
-      ],
-      "id": "9bfe64fe-4b4b-4036-9aac-3f8a926ea5e3",
       "publishedDate": "2026-11-20T12:47:20Z"
     }
   ]
