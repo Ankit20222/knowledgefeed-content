@@ -1,6 +1,181 @@
 {
   "posts": [
     {
+      "id": "601d9e39-4358-4634-afe1-29f1a67663e0",
+      "title": "Multi-Head Latent Attention: Shrinking the KV Cache",
+      "subtitle": "DeepSeek-V2's trick for caching one compressed vector instead of a key and value per head.",
+      "category": "LLMs",
+      "difficulty": "Advanced",
+      "postKind": "concept",
+      "tags": [
+        "attention",
+        "kv cache",
+        "deepseek",
+        "transformers",
+        "inference optimization"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "memorychip.fill",
+      "summary": "Multi-Head Latent Attention (MLA) compresses the keys and values every attention head would normally cache into one small shared latent vector, then reconstructs per-head K/V on the fly. DeepSeek-V2 used it to cut KV cache size dramatically versus standard multi-head attention while matching or beating its quality, at the cost of a trickier architecture that has to special-case rotary position embeddings.",
+      "slides": [
+        {
+          "id": "f9ddb9d8-e580-4a65-986b-cceff8eca3c6",
+          "kind": "cover",
+          "title": "One cached vector instead of 128 key-value pairs",
+          "body": "Every token an LLM generates has to remember what it attended to. Multi-Head Latent Attention (MLA) asks: what if we cached a compressed summary instead of the full key and value for every head?",
+          "bullets": [],
+          "symbol": "memorychip.fill",
+          "table": null
+        },
+        {
+          "id": "a0938c14-f2fe-4dc7-9240-48fc75696889",
+          "kind": "problem",
+          "title": "The KV cache, not the weights, runs out of memory first",
+          "body": "During generation, a transformer caches a key and value vector per attention head per layer per token, so it doesn't recompute them every step. That cache grows linearly with context length and batch size — and for long contexts it can dwarf the model's own weights in GPU memory.",
+          "bullets": [
+            "Standard multi-head attention (MHA): cache size = heads × head_dim × 2 × tokens × layers",
+            "A 128-head, 128-dim-per-head model caches 32,768 numbers per token per layer — before counting layers or batch size",
+            "Bigger KV cache means fewer concurrent requests fit on a GPU, directly hurting serving throughput"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "e05515e1-69a2-4260-b3f6-ac8814cf1be6",
+          "kind": "solution",
+          "title": "Compress K and V into one low-rank latent, cache that instead",
+          "body": "MLA projects each token down into a single small latent vector (e.g. 512 dimensions) that is shared across all heads. That latent — not per-head keys and values — is what gets cached. At attention time, learned up-projection matrices reconstruct each head's key and value from the shared latent.",
+          "bullets": [
+            "DeepSeek-V2 (2024) introduced MLA; it's also used in DeepSeek-V3 and R1",
+            "The up-projection weights are fixed per layer, so the latent fully determines every head's K and V",
+            "Because the up-projection is a fixed linear map, it can be algebraically folded into the query projection — the per-head keys never need to be materialized during inference"
+          ],
+          "symbol": "square.stack.3d.down.right.fill",
+          "table": null
+        },
+        {
+          "id": "5b930639-327f-467e-a745-de2393d9d6b6",
+          "kind": "architecture",
+          "title": "Rotary embeddings don't survive compression, so they get a side channel",
+          "body": "Rotary position embeddings (RoPE) rotate each head's key by an angle depending on position, applied before the dot product. Rotating a compressed shared latent breaks the compression, since the rotation would need to happen before caching but depends on a position the cache doesn't know yet. MLA's fix: decouple a small extra \"rope key\" per head, computed directly from the input (not through the shared latent) and carrying only positional information.",
+          "bullets": [
+            "Cached per token per layer: the shared content latent (~512 dims) + one small decoupled rope key (~64 dims)",
+            "The content latent stays position-free and compressible; only the small rope slice carries rotation",
+            "At attention time the two parts are concatenated per head before the query-key dot product"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted",
+          "table": null
+        },
+        {
+          "id": "b617af67-896d-4cbd-ba72-391498d3d0d5",
+          "kind": "comparison",
+          "title": "MLA vs. the other ways to shrink the KV cache",
+          "body": "Multi-Query Attention (MQA) and Grouped-Query Attention (GQA) both shrink the cache by sharing keys/values across heads directly, trading away some quality. MLA instead compresses losslessly-ish into a learned latent, which is why DeepSeek-V2 reported it matching or beating standard MHA quality, not just approaching it.",
+          "bullets": [],
+          "symbol": "tablecells.fill",
+          "table": {
+            "headers": [
+              "Method",
+              "What's cached",
+              "Quality vs. MHA"
+            ],
+            "rows": [
+              [
+                "MHA",
+                "Full K and V per head",
+                "baseline"
+              ],
+              [
+                "GQA",
+                "K/V shared across head groups",
+                "slightly below baseline"
+              ],
+              [
+                "MQA",
+                "One K/V shared by all heads",
+                "noticeably below baseline"
+              ],
+              [
+                "MLA",
+                "One shared compressed latent + small rope key",
+                "matched or exceeded baseline (DeepSeek-V2)"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "138cdce9-406f-43c5-a9c9-41fe6cb11269",
+          "kind": "example",
+          "title": "A worked, illustrative cache comparison",
+          "body": "Take a model with 128 heads and 128 dims per head (illustrative, rounded numbers to show the shape of the win — not a specific production config).",
+          "bullets": [
+            "MHA: 128 heads × 128 dims × 2 (K and V) = 32,768 numbers cached per token per layer",
+            "GQA with 16 KV-head groups: 16 × 128 × 2 = 4,096 — an 8x reduction, but quality typically dips a bit",
+            "MLA with a 512-dim latent + 64-dim rope key: ~576 numbers cached per token per layer",
+            "That's roughly a 98% smaller cache than MHA in this illustration — DeepSeek-V2's own reported figure was a 93.3% KV cache reduction with higher benchmark scores than MHA, plus a reported 5.76x boost in max generation throughput over its prior dense MHA model"
+          ],
+          "symbol": "number.circle.fill",
+          "table": null
+        },
+        {
+          "id": "6a76d03d-f7bd-4fc7-bdb7-fd7b4826d4c9",
+          "kind": "takeaways",
+          "title": "Powerful, but not a drop-in swap for an existing model",
+          "body": "MLA pays off most where KV cache is the real bottleneck: long-context, high-concurrency serving. It's also harder to retrofit than GQA, which can sometimes be derived from an already-trained MHA model — MLA is typically co-designed into the architecture from pretraining onward.",
+          "bullets": [
+            "Use it when: you're training a new large model and expect long-context, high-throughput serving",
+            "Skip it when: you're serving an already-trained MHA/GQA model — re-architecting post-hoc isn't a simple conversion",
+            "Cost: more moving parts (separate content and rope paths, weight-absorption tricks at inference) than GQA's simple head-grouping",
+            "It's a rare case where an efficiency trick improved benchmark quality rather than trading it away"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "24d8277f-38d8-4e29-ae8f-cbda572163fa",
+            "prompt": "What does Multi-Head Latent Attention cache instead of a per-head key and value?",
+            "options": [
+              "Nothing — it recomputes attention from scratch every step",
+              "A single shared low-rank latent vector (plus a small decoupled rope key)",
+              "A quantized 4-bit version of every head's key and value",
+              "Only the value vectors, discarding all keys"
+            ],
+            "correctIndex": 1,
+            "explanation": "MLA projects each token into one compressed latent vector shared across all heads, and caches that instead of separate K/V per head. Per-head keys and values are reconstructed from it on demand via fixed up-projection matrices."
+          },
+          {
+            "id": "9b6385dd-57eb-472f-ab63-e875e5a923f6",
+            "prompt": "Why can't rotary position embeddings be applied directly to the compressed latent before caching?",
+            "options": [
+              "RoPE only works with absolute position embeddings, not relative ones",
+              "Rotating the shared latent would entangle position with the compression, breaking the ability to cache a small position-independent vector",
+              "RoPE requires floating-point precision higher than latents support",
+              "Latent vectors are always cached in a different data format than rotations expect"
+            ],
+            "correctIndex": 1,
+            "explanation": "RoPE's rotation is position-dependent and applied per head before the dot product. Baking it into the shared latent would make the cached vector position-specific, defeating the compression — so MLA decouples a small separate rope key computed straight from the input instead."
+          },
+          {
+            "id": "86673f22-2295-49b6-8756-aa172f6078c4",
+            "prompt": "Compared to Grouped-Query Attention (GQA), what's the main tradeoff of adopting MLA?",
+            "options": [
+              "MLA always uses more KV cache memory than GQA",
+              "MLA is architecturally simpler and can be bolted onto any pretrained MHA model",
+              "MLA is harder to retrofit onto an existing model — it's typically designed in from pretraining — in exchange for a smaller cache without sacrificing quality",
+              "MLA eliminates the need for attention entirely"
+            ],
+            "correctIndex": 2,
+            "explanation": "GQA can sometimes be derived from an already-trained MHA model by grouping heads. MLA's compression and decoupled RoPE handling are more involved and are usually co-designed with the model from the start, but DeepSeek-V2 showed the payoff can be a much smaller cache with no quality loss."
+          }
+        ]
+      },
+      "references": [],
+      "publishedDate": "2026-11-29T12:46:45Z"
+    },
+    {
       "id": "a810beb5-5c7f-4c6f-af8d-c1848bbc4a8c",
       "title": "Study: AI Agents Quietly Steer Expert Judgment Calls",
       "subtitle": "61 analysts, one coin-flipped AI opinion, and an 86% agreement rate that wasn't chance.",
@@ -11112,186 +11287,6 @@
           "url": "https://www.anthropic.com/research/provable-inference"
         }
       ]
-    },
-    {
-      "id": "81d3e687-37f5-4f31-8442-86f560ee2216",
-      "title": "Rotary Position Embeddings: Order Without Addition",
-      "subtitle": "How RoPE bakes word order into attention by rotating vectors, not adding to them.",
-      "category": "LLMs",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "rope",
-        "positional-encoding",
-        "transformers",
-        "attention",
-        "llm-architecture"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "arrow.triangle.2.circlepath",
-      "summary": "Rotary Position Embeddings (RoPE) give transformers a sense of word order by rotating each query and key vector by an angle proportional to its position, instead of adding a position vector to the embedding. The payoff: the attention score between two tokens ends up depending only on the distance between them, not their absolute positions — and it's used in LLaMA, Mistral, Qwen, and most modern open LLMs.",
-      "publishedDate": "2026-11-21T18:47:26Z",
-      "slides": [
-        {
-          "id": "5fe40ee7-7724-46ae-9219-564663bf83a3",
-          "kind": "cover",
-          "title": "Rotary Position Embeddings: Order Without Addition",
-          "body": "Self-attention on its own can't tell 'dog bites man' from 'man bites dog' — it's permutation-invariant. RoPE fixes that by rotating each query/key vector by an angle that depends on its position, instead of adding a separate position signal.",
-          "bullets": [
-            "Used by LLaMA, Mistral, Qwen, GPT-NeoX, and most modern open-weight LLMs",
-            "Encodes position by rotation, not addition",
-            "Makes attention scores depend on relative distance, not absolute position"
-          ],
-          "symbol": "arrow.triangle.2.circlepath",
-          "table": null
-        },
-        {
-          "id": "4f9e2209-e42f-4848-8f2b-f40a5da27118",
-          "kind": "problem",
-          "title": "Attention has no built-in notion of order",
-          "body": "Dot-product attention computes a score for every pair of tokens regardless of where they sit in the sequence. Without extra position information, shuffling the input tokens wouldn't change attention's output at all.",
-          "bullets": [
-            "Original fix: add a learned or sinusoidal position vector to each token's embedding",
-            "Absolute position embeddings generalize poorly past the lengths seen in training",
-            "They also mix position into the embedding permanently, instead of letting attention reason about *relative* distance directly"
-          ],
-          "symbol": "arrow.left.and.right",
-          "table": null
-        },
-        {
-          "id": "015443d8-1140-416e-89e1-33f02502f1c6",
-          "kind": "solution",
-          "title": "Rotate query and key vectors by angle m·θ",
-          "body": "RoPE pairs up adjacent dimensions of each query/key vector and rotates each pair by an angle proportional to the token's position m, using a different fixed frequency θ per pair (lower dimensions rotate fast, higher dimensions rotate slowly — a Fourier-like spread).",
-          "bullets": [
-            "Query at position m and key at position n are each rotated by mθ and nθ before the dot product",
-            "Rotation matrices satisfy R(m)·R(n)ᵗ = R(m-n) — rotating both vectors is equivalent to rotating by their difference",
-            "So Q(m)·K(n) ends up as a function of (m - n) only, never m or n individually",
-            "No extra vector is added anywhere; position lives entirely in the rotation applied at attention time"
-          ],
-          "symbol": "angle",
-          "table": null
-        },
-        {
-          "id": "18169540-d152-404c-bfc7-3944d4c69f5c",
-          "kind": "example",
-          "title": "Worked example: two tokens, one 2D pair",
-          "body": "Take one rotated dimension-pair with base angle θ. A query at position 5 and a key at position 2 each get rotated before their dot product is taken.",
-          "bullets": [
-            "Query vector rotated by 5θ; key vector rotated by 2θ",
-            "Their dot product reduces to |q||k|·cos(5θ - 2θ) = |q||k|·cos(3θ)",
-            "Swap to query at position 9, key at position 6 — same distance (3), same cos(3θ), same attention contribution",
-            "The model never needs to see '5' or '2' directly — only the gap between them shows up in the score"
-          ],
-          "symbol": "number",
-          "table": null
-        },
-        {
-          "id": "e23b36f7-a8d6-4a0f-a799-088d451d1847",
-          "kind": "comparison",
-          "title": "RoPE vs. the alternatives",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Scheme",
-              "How position enters",
-              "Relative-distance aware?",
-              "Used by"
-            ],
-            "rows": [
-              [
-                "Absolute (learned/sinusoidal)",
-                "Added to token embedding",
-                "No — encodes absolute index",
-                "Original Transformer, early GPT-2"
-              ],
-              [
-                "RoPE",
-                "Rotates Q/K at attention time",
-                "Yes, exactly, by construction",
-                "LLaMA, Mistral, Qwen, GPT-NeoX"
-              ],
-              [
-                "ALiBi",
-                "Subtracts a distance penalty from attention scores",
-                "Yes, via a fixed linear bias",
-                "BLOOM, some long-context variants"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "e4e66667-31b0-400e-803c-72336a30e3d8",
-          "kind": "problem",
-          "title": "RoPE isn't free of limits",
-          "body": "Rotation gives a clean relative-position property, but it doesn't automatically solve long-context generalization.",
-          "bullets": [
-            "Accuracy degrades sharply once sequence length exceeds what the model was trained on — the rotation angles go to parts of the circle the model never learned to use",
-            "Fixing this needs explicit extensions: position interpolation, NTK-aware scaling, or YaRN, which rescale the rotation frequencies for longer contexts",
-            "The base frequency θ (often 10,000) is a tuned hyperparameter — the wrong value hurts either short-range precision or long-range reach",
-            "Pure rotation carries no information about absolute position at all, which some tasks (e.g. knowing you're at the very start of a document) still need"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "e60cd1dd-f283-4f5d-8bec-a02d3dd1c6b8",
-          "kind": "takeaways",
-          "title": "Why RoPE won out",
-          "body": "RoPE became the default positional scheme in modern open LLMs because it gets relative-position awareness essentially for free, with no extra parameters and no separate position vector to learn.",
-          "bullets": [
-            "Encodes position by rotating Q/K, not by adding a position vector",
-            "Attention score depends only on relative distance (m - n), by construction",
-            "Needs explicit scaling tricks (YaRN, NTK-aware, position interpolation) to extrapolate past training length",
-            "Default choice in LLaMA, Mistral, Qwen, and most current open-weight LLM families"
-          ],
-          "symbol": "checkmark.circle.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "7e631eab-d9c0-4690-86ce-6a1db48b2a1b",
-            "prompt": "What does RoPE do differently from classic absolute position embeddings?",
-            "options": [
-              "It adds a larger position vector to the token embedding",
-              "It rotates the query and key vectors by a position-dependent angle instead of adding anything",
-              "It removes positional information entirely and relies on causal masking alone",
-              "It only encodes position for the first token in the sequence"
-            ],
-            "correctIndex": 1,
-            "explanation": "RoPE applies a rotation to Q and K at attention time, rather than adding a learned or sinusoidal vector to the embedding. The rotation is what makes the resulting attention score depend only on relative position."
-          },
-          {
-            "id": "144174ea-0430-4334-9f4d-275200716175",
-            "prompt": "Why does Q(m)·K(n) end up depending only on (m - n) under RoPE?",
-            "options": [
-              "Because the rotation matrices are randomly initialized and average out",
-              "Because rotating both vectors by their own position is mathematically equivalent to rotating one vector by the difference in positions",
-              "Because RoPE clips the maximum sequence length to a fixed constant",
-              "Because the dot product ignores position entirely once vectors are normalized"
-            ],
-            "correctIndex": 1,
-            "explanation": "Rotation matrices compose: R(m)·R(n)ᵗ = R(m-n). So rotating the query by mθ and the key by nθ before taking their dot product leaves a result that's a function of only the gap (m-n), never the absolute positions themselves."
-          },
-          {
-            "id": "1dc2d7f2-4dd4-49bd-8ba2-9f2e4447abfd",
-            "prompt": "A model trained with RoPE on 4K-token sequences is run on a 32K-token prompt and accuracy drops sharply past 4K tokens. What's the standard fix?",
-            "options": [
-              "Retrain the attention mechanism to use absolute embeddings instead",
-              "Apply a scaling technique such as position interpolation, NTK-aware scaling, or YaRN to adapt the rotation frequencies",
-              "Remove RoPE and use no positional encoding at all",
-              "Increase the model's hidden dimension size"
-            ],
-            "correctIndex": 1,
-            "explanation": "RoPE's rotation angles only cover the range seen during training. Techniques like position interpolation, NTK-aware scaling, and YaRN rescale those frequencies so the model can handle longer sequences without retraining from scratch."
-          }
-        ]
-      },
-      "references": []
     }
   ]
 }
