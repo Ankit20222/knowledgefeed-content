@@ -1,6 +1,201 @@
 {
   "posts": [
     {
+      "id": "9028339e-184c-490b-9f1d-9487e070c7ca",
+      "title": "MCP Sampling: How It Worked, and Why It's Being Retired",
+      "subtitle": "The protocol let servers borrow the client's LLM with no API key — then became the first MCP core feature marked for removal.",
+      "category": "MCP",
+      "difficulty": "Advanced",
+      "postKind": "concept",
+      "tags": [
+        "mcp",
+        "sampling",
+        "llm",
+        "protocol design",
+        "agentic ai",
+        "deprecation"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "arrow.up.message.fill",
+      "summary": "MCP sampling let a tool server request an LLM completion through the client, with no API key of its own and the client in control of model choice. It's still fully functional, but a 2026 spec change (SEP-2577) officially deprecated it alongside Roots and Logging for being too complex relative to how little it was actually adopted.",
+      "slides": [
+        {
+          "id": "1f2355ff-471e-4ce1-b3d1-26b9ac84d98b",
+          "kind": "cover",
+          "title": "A Server That Borrows Your LLM Instead of Buying Its Own",
+          "body": "MCP sampling lets a tool server ask the client to run a completion — no server-side API key, no server-side model choice. It's one of the protocol's most ambitious ideas, and one of its first to be marked for removal.",
+          "bullets": [],
+          "symbol": "arrow.up.message.fill",
+          "table": null
+        },
+        {
+          "id": "195f723e-5843-4372-aa41-ad43de578c06",
+          "kind": "problem",
+          "title": "Why a Tool Server Would Need an LLM At All",
+          "body": "Plenty of MCP servers do more than fetch data — they need to reason about it.",
+          "bullets": [
+            "A server might need to summarize a log, draft a commit message, or decide which of three tools to call next — all tasks that need a model, not just an API",
+            "Option one: the server brings its own API key and picks its own model — duplicate billing, duplicate config, and a model the user may not trust or want",
+            "Option two: push the reasoning back onto the client's model via a plain tool result and hope the model does the right thing with it — no structured way to actually ask it something",
+            "Sampling, in the spec since November 2024, offered a third path: let the server ask the client to run a completion using whatever model the client already has"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "ea3f4348-599f-45d1-b484-85faf3b42b2d",
+          "kind": "solution",
+          "title": "sampling/createMessage: The Server Asks, the Client Decides",
+          "body": "A server sends a sampling/createMessage request; the client, not the server, has the final say over what actually happens.",
+          "bullets": [
+            "The request carries 'messages' plus optional 'modelPreferences': costPriority, speedPriority, intelligencePriority (each 0-1) and 'hints' — advisory name substrings like 'claude-3-sonnet', not a binding choice",
+            "The client can map a hint to a completely different provider's model (e.g. swap a Claude hint for a Gemini equivalent) — hints are suggestions, the client always decides",
+            "Clients must declare the 'sampling' capability at initialization before any server can send this request — it's opt-in, and the spec says there SHOULD always be a human able to review and deny the request before it's sent and the response before it's returned",
+            "Since SEP-1577 added tool use to sampling, a request can include 'tools' and 'toolChoice', letting the client's LLM call tools and loop through several sampling/createMessage round trips before giving a final answer"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "table": null
+        },
+        {
+          "id": "a25d9651-64b5-450c-b5ca-8e2fecd2f476",
+          "kind": "example",
+          "title": "Example: A Weather Server With No Weather Reasoning of Its Own",
+          "body": "A server has a get_weather tool but needs the model to decide when and how to use it — taken from MCP's own reference flow.",
+          "bullets": [
+            "Server gets asked 'What's the weather like in Paris and London?' and sends sampling/createMessage with that text, tools:[get_weather], toolChoice:{mode:'auto'}",
+            "The client's LLM replies with two parallel tool_use blocks (call_abc123 for Paris, call_def456 for London) and stopReason:'toolUse' — the server, not the model, actually runs get_weather",
+            "Server sends a follow-up sampling/createMessage with both tool_result blocks attached, matched by toolUseId",
+            "Final response comes back with stopReason:'endTurn': 'Paris is 18°C and partly cloudy; London is 15°C and rainy' — the server never held an API key or picked a model at any step"
+          ],
+          "symbol": "cloud.sun.fill",
+          "table": null
+        },
+        {
+          "id": "ca1f6ce6-9f83-4a02-b6a8-4427159f447c",
+          "kind": "comparison",
+          "title": "Sampling vs. Calling a Provider API Directly",
+          "body": null,
+          "bullets": [],
+          "symbol": "tablecells.fill",
+          "table": {
+            "headers": [
+              "",
+              "MCP Sampling",
+              "Direct Provider API"
+            ],
+            "rows": [
+              [
+                "Who picks the model",
+                "The client — hints are advisory only",
+                "The server, exactly"
+              ],
+              [
+                "Server needs its own API key",
+                "No",
+                "Yes"
+              ],
+              [
+                "Human-in-the-loop review",
+                "SHOULD wrap every request and response",
+                "Up to the server to build"
+              ],
+              [
+                "Client adoption (per MCP's feature matrix)",
+                "Low across clients",
+                "Not applicable — universal"
+              ],
+              [
+                "Status as of spec version 2026-07-28",
+                "Deprecated",
+                "The spec's recommended path"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "94de652d-af06-47a0-b788-7d55914bd05d",
+          "kind": "problem",
+          "title": "Why MCP Deprecated Its Own Feature in 2026",
+          "body": "SEP-2577 (Final, authored April 2026) deprecated sampling along with two other core features: Roots and Logging.",
+          "bullets": [
+            "MCP's own stated reason: correct sampling needs human-in-the-loop approval, model-selection logic, security handling, and — since tool support — a full multi-turn tool loop; 'this complexity has contributed to low client adoption' despite being in the spec since November 2024",
+            "It's flagged as the most security-sensitive of the three deprecated features: a server-initiated LLM call routed through the client is a direct vector for prompt injection and data exfiltration",
+            "Deprecation is not removal: wire-level behavior and capability negotiation are unchanged, and SEP-2577 guarantees the feature stays fully functional for at least a year after any spec version that still includes it",
+            "The practical guidance for new work is blunt: 'new implementations SHOULD NOT add support for deprecated features' — if a server needs an LLM, the spec now points it at a provider API directly instead"
+          ],
+          "symbol": "lock.shield.fill",
+          "table": null
+        },
+        {
+          "id": "5add7ad4-8fac-4ddd-b687-fbacfb7485f0",
+          "kind": "takeaways",
+          "title": "Powerful, Opt-In, and Now on Notice",
+          "body": null,
+          "bullets": [
+            "Sampling let a server request a completion through the client with no API key of its own — the client picks the model and a human reviews both the prompt and the response",
+            "It still works today and real servers use it, but SEP-2577 (2026) officially deprecated it alongside Roots and Logging for weak adoption relative to its implementation burden",
+            "MCP's own recommended alternative is direct: integrate with an LLM provider's API yourself if a server genuinely needs reasoning, and own the complexity that sampling tried to abstract away",
+            "The lesson generalizes past MCP: a feature can be conceptually elegant and still get cut from a protocol when almost nobody implements it correctly"
+          ],
+          "symbol": "lightbulb.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "9b352ed9-d788-4420-aa07-5ea2afd01d60",
+            "prompt": "What problem did MCP sampling solve for a server that needed LLM reasoning?",
+            "options": [
+              "It let the server skip human review of its tool calls entirely",
+              "It let a server request a completion through the client, using whatever model the client has, with no API key of its own",
+              "It replaced ordinary tool calling as the only way servers expose functionality",
+              "It gave the server direct read access to the client's filesystem"
+            ],
+            "correctIndex": 1,
+            "explanation": "Sampling is specifically a server-to-client-to-LLM round trip: the server never holds its own API key or picks its own model — the client does both, which is also exactly why it's unrelated to tool calling or filesystem access."
+          },
+          {
+            "id": "992872d8-6d15-41dc-a0fb-3f973ad6fbe8",
+            "prompt": "In a sampling/createMessage request, what is true about the 'hints' inside modelPreferences?",
+            "options": [
+              "They force the client to use that exact named model",
+              "They are advisory substrings the client may map to an equivalent model from a different provider — the client always has final say",
+              "They are required on every sampling request or the client rejects it",
+              "They only resolve to models from the same provider that issued the hint name"
+            ],
+            "correctIndex": 1,
+            "explanation": "The spec treats hints as flexible, advisory substrings evaluated in order of preference — a client without Claude access can map a 'claude-3-sonnet' hint to a comparable Gemini model, since model selection is ultimately the client's call."
+          },
+          {
+            "id": "3a30c02b-bf83-4a8b-9bf8-aa2670974862",
+            "prompt": "Why did MCP's SEP-2577 deprecate sampling in 2026?",
+            "options": [
+              "It changed sampling's wire-level behavior, breaking existing clients",
+              "A newer method with the same name replaced it",
+              "Low adoption relative to its implementation complexity (human review, model selection, security, tool loops), with direct provider APIs as a simpler alternative",
+              "The feature was merged into the Roots capability"
+            ],
+            "correctIndex": 2,
+            "explanation": "SEP-2577's own rationale is an adoption-to-complexity mismatch: sampling has been in the spec since November 2024 but few clients implement it well, and servers that need an LLM can just call a provider API directly — wire behavior itself stayed unchanged during deprecation."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "25d3be3b-bbf5-45e9-bad1-061e0cfde849",
+          "title": "SEP-2577: Deprecate Roots, Sampling, and Logging",
+          "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2577-deprecate-roots-sampling-and-logging.md"
+        },
+        {
+          "id": "c6a79309-c7d8-4e15-b8bd-fa01ebd5d26b",
+          "title": "MCP Specification (2025-11-25) — Sampling (client feature)",
+          "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-11-25/client/sampling.mdx"
+        }
+      ],
+      "publishedDate": "2026-11-30T00:45:47Z"
+    },
+    {
       "title": "The KLS Conjecture: How AI-Steered Search Cracked It",
       "subtitle": "A 31-year-old open problem in convex geometry falls to human-directed agentic search.",
       "category": "AI Innovations",
@@ -11075,193 +11270,6 @@
         }
       ],
       "id": "4fba527b-0b1e-4749-8376-79cb37bcbf63",
-      "publishedDate": "2026-11-22T06:46:54Z"
-    },
-    {
-      "title": "Hybrid Search: Fusing Keyword and Vector Ranks",
-      "subtitle": "Why production RAG systems run BM25 and embeddings side by side, then merge the rankings by position, not score.",
-      "category": "RAG",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "rag",
-        "hybrid-search",
-        "bm25",
-        "vector-search",
-        "reciprocal-rank-fusion"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "arrow.triangle.merge",
-      "summary": "Vector search and keyword (BM25) search fail on opposite query types — embeddings blur exact rare terms, BM25 misses paraphrase and synonyms. Hybrid search runs both and fuses the ranked lists with Reciprocal Rank Fusion, which combines by rank position instead of raw score so incompatible scales never need normalizing.",
-      "slides": [
-        {
-          "id": "e6ae90a6-9caa-4b43-8bdc-3f0d9fe755fc",
-          "bullets": [
-            "Pure vector search misses exact matches: product codes, names, acronyms",
-            "Pure keyword search (BM25) misses paraphrases and synonyms",
-            "Hybrid search covers both failure modes at once"
-          ],
-          "body": "Hybrid search runs a keyword retriever and a vector retriever on the same query, then fuses their rankings into one list.",
-          "symbol": "arrow.triangle.merge",
-          "table": null,
-          "kind": "cover",
-          "title": "Two Search Engines, One Ranked List"
-        },
-        {
-          "id": "efbf5b3c-c47c-4838-89e4-42c5fb09b58c",
-          "bullets": [
-            "A query like \"error E-4502\" can embed close to many unrelated error messages — the model doesn't know \"4502\" is the load-bearing token",
-            "BM25 (term frequency / inverse document frequency) nails exact and rare-term matches but can't see that \"car\" and \"automobile\" mean the same thing",
-            "Neither retriever dominates the other across query types — that's the actual case for hybrid, not redundancy"
-          ],
-          "body": "Dense embeddings are trained to cluster semantically similar text, which makes them weak at treating one rare token — an error code, a SKU, a name — as the single most important signal in a query.",
-          "symbol": "chart.bar.xaxis",
-          "table": null,
-          "kind": "problem",
-          "title": "Why Embeddings Alone Fail on Exact Terms"
-        },
-        {
-          "id": "488ddafa-6208-4cbf-8961-72e8e90fca03",
-          "bullets": [
-            "RRF score for a document = sum over each retriever of 1 / (k + rank in that list), with k = 60 as the canonical default (from Cormack et al., SIGIR 2009)",
-            "A document ranked #1 by vector search and #3 by BM25 beats one ranked #1 by only one retriever and absent from the other",
-            "No score normalization needed — this is RRF's main advantage over naive weighted-score blending"
-          ],
-          "body": "RRF combines two ranked lists by rank position, not raw similarity score — which matters because BM25 scores and cosine similarities live on incompatible scales and can't be averaged directly.",
-          "symbol": "function",
-          "table": null,
-          "kind": "solution",
-          "title": "Reciprocal Rank Fusion Merges Rankings Without Scores"
-        },
-        {
-          "id": "b17d8516-afad-4761-90bb-4ad504fd7f88",
-          "bullets": [
-            "1. The same query goes to both a keyword index (Elasticsearch, OpenSearch, Postgres tsvector) and a vector index (HNSW)",
-            "2. Each returns its own top-K ranked list, commonly K = 50-100",
-            "3. RRF merges the two ranked lists into one fused ranking",
-            "4. Optional: a cross-encoder reranker re-scores the fused top-N before it reaches the LLM"
-          ],
-          "body": null,
-          "symbol": "flowchart",
-          "table": null,
-          "kind": "architecture",
-          "title": "What a Hybrid Pipeline Actually Looks Like"
-        },
-        {
-          "id": "3eaac664-02b0-40da-a4b8-c898b54b4f75",
-          "bullets": [],
-          "body": "Vector-database vendors (Weaviate, Qdrant, Pinecone) consistently report hybrid retrieval improving recall over either retriever alone on mixed query sets — the exact margin varies by corpus and query mix, so treat it as a qualitative, repeatedly-observed effect rather than one fixed number.",
-          "symbol": "chart.bar.doc.horizontal",
-          "table": {
-            "headers": [
-              "Retriever",
-              "Good at",
-              "Blind spot"
-            ],
-            "rows": [
-              [
-                "BM25 (keyword)",
-                "Exact terms, IDs, rare words",
-                "Synonyms, paraphrase, typos"
-              ],
-              [
-                "Vector (dense embeddings)",
-                "Semantic similarity, paraphrase",
-                "Exact rare tokens, numbers, codes"
-              ],
-              [
-                "Hybrid (RRF-fused)",
-                "Both of the above",
-                "Extra infra; fusion constant k needs tuning"
-              ]
-            ]
-          },
-          "kind": "comparison",
-          "title": "Hybrid Covers Both Retrievers' Blind Spots"
-        },
-        {
-          "id": "fe733d34-7d6b-4b08-a9fd-3ecec4d5bdd5",
-          "bullets": [
-            "BM25 nails \"error -50\" and \"CarPlay\" — exact strings a vector model might blur into a generic \"connection error\" chunk",
-            "Vector search nails documents describing the same bug in different words (\"Bluetooth pairing fails silently\") that never mention \"-50\" at all",
-            "RRF fusion surfaces both documents, instead of only the family of matches one retriever happens to favor"
-          ],
-          "body": "Query: \"Why does my phone throw error -50 when connecting to CarPlay?\"",
-          "symbol": "doc.text.magnifyingglass",
-          "table": null,
-          "kind": "example",
-          "title": "A Concrete Query Where Hybrid Wins"
-        },
-        {
-          "id": "0ffa81b5-9e93-4ca8-bfb8-25af48ca883c",
-          "bullets": [
-            "Doubles retrieval infrastructure: a keyword index and a vector index now have to stay in sync",
-            "RRF's k constant and each retriever's top-K are tuning knobs — defaults aren't free for every corpus",
-            "For small corpora (a few thousand docs) or purely conversational queries, the extra BM25 leg often isn't worth the added latency",
-            "Doesn't fix bad chunking — low-quality chunks still rank highly in both retrievers"
-          ],
-          "body": null,
-          "symbol": "scalemass.fill",
-          "table": null,
-          "kind": "problem",
-          "title": "When Hybrid Search Isn't Worth It"
-        },
-        {
-          "id": "8f55f76f-74f2-4a41-afe2-14fd17c6b739",
-          "bullets": [
-            "Vector and keyword search fail on opposite query types — hybrid isn't redundancy, it's covering each other's blind spot",
-            "RRF fuses by rank, not raw score, which is why it works without normalizing BM25 and cosine similarity onto the same scale",
-            "Add a reranker on top of the fused list for the last few points of precision — fusion buys recall, reranking buys precision"
-          ],
-          "body": null,
-          "symbol": "checkmark.seal.fill",
-          "table": null,
-          "kind": "takeaways",
-          "title": "Takeaways"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "a8707143-b192-4cef-ae6d-aeffd187ef80",
-            "explanation": "BM25 and cosine similarity have no shared scale — RRF sidesteps the problem by fusing rank positions (1/(k+rank)) instead of raw scores.",
-            "prompt": "Why can't you just average a BM25 score and a cosine similarity score directly?",
-            "options": [
-              "They're both already normalized to 0-1, so it's fine to average them",
-              "They live on incompatible scales with different distributions, so RRF fuses by rank position instead",
-              "BM25 scores are always higher, so averaging is biased by design",
-              "Cosine similarity can be negative, which breaks addition"
-            ],
-            "correctIndex": 1
-          },
-          {
-            "id": "896c401d-d154-40f3-acf6-529603bf0674",
-            "explanation": "BM25's IDF term gives rare tokens like exact error codes outsized weight, which is exactly what dense embeddings tend to blur across semantically similar text.",
-            "prompt": "A query contains a rare product error code like \"E-4502\". Which retriever is most likely to find the exact document mentioning it, and why?",
-            "options": [
-              "Vector search, because embeddings generalize better",
-              "BM25/keyword search, because it weights rare exact terms heavily via inverse document frequency",
-              "Neither — exact codes can't be retrieved by either method",
-              "A cross-encoder reranker alone, with no first-stage retrieval needed"
-            ],
-            "correctIndex": 1
-          },
-          {
-            "id": "8bbbb048-60a4-4bd4-ad98-c7054b30f47a",
-            "explanation": "Hybrid search adds real infrastructure and tuning cost (two indexes, fusion constant k, top-K per retriever) — worthwhile for mixed query workloads, but overkill for small or purely conversational corpora.",
-            "prompt": "What's a real downside of adding hybrid (BM25 + vector) search to a RAG pipeline?",
-            "options": [
-              "It makes semantic queries impossible to answer",
-              "It requires maintaining two indexes in sync and tuning fusion parameters, which isn't worth it for every corpus",
-              "It only works with one specific embedding provider",
-              "BM25 can't be combined with an HNSW index at all"
-            ],
-            "correctIndex": 1
-          }
-        ]
-      },
-      "references": [],
-      "id": "1cfc141b-d618-43ee-be9e-3da4e6966b45",
       "publishedDate": "2026-11-22T06:46:54Z"
     }
   ]
