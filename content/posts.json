@@ -1,6 +1,210 @@
 {
   "posts": [
     {
+      "title": "PagedAttention: The KV Cache as Virtual Memory",
+      "subtitle": "The same page-table trick operating systems use for RAM now runs inside every vLLM request.",
+      "category": "LLMs",
+      "difficulty": "Advanced",
+      "postKind": "concept",
+      "tags": [
+        "kv cache",
+        "inference optimization",
+        "vllm",
+        "pagedattention",
+        "llm serving",
+        "memory management"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "cpu",
+      "summary": "PagedAttention, introduced by the vLLM team, splits each request's KV cache into fixed-size blocks mapped through a per-sequence block table — the same indirection trick operating systems use for virtual memory — turning cache allocation from an upfront reservation into an on-demand paging problem. The paper reports cutting memory waste from 60-80% down to under 4% and a 2-4x throughput gain over prior serving systems.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "vLLM's KV Cache Isn't One Block — It's Paged Like an OS",
+          "body": "LLM serving is bottlenecked by GPU memory, not compute. PagedAttention borrows a 1960s operating-systems idea — virtual memory paging — to stop that memory from being wasted on reservations that never get used.",
+          "bullets": [],
+          "symbol": "cpu",
+          "table": null,
+          "id": "821a7f19-14b0-4192-a120-66faa6f65d6b"
+        },
+        {
+          "kind": "problem",
+          "title": "Naive KV Caches Waste 60-80% of GPU Memory",
+          "body": "Before PagedAttention, serving systems gave each request one contiguous slab of memory sized for the worst case.",
+          "bullets": [
+            "Each request reserves a cache slab sized for the *maximum* sequence length up front, even when the real output turns out short",
+            "Internal fragmentation: the unused tail of that reserved slab sits idle for the whole request",
+            "External fragmentation: variable-length reservations leave gaps too small to fit the next request's slab",
+            "Because memory — not compute — caps how many requests a GPU can batch, wasted cache directly means lower throughput"
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null,
+          "id": "3ff5311e-1a49-4f49-be10-eb7b66ce1a52"
+        },
+        {
+          "kind": "solution",
+          "title": "Borrow the Idea: Page the Cache Like Virtual Memory",
+          "body": "PagedAttention replaces one contiguous slab per sequence with many small, independently placed blocks.",
+          "bullets": [
+            "Each sequence's KV cache is split into fixed-size blocks (a small constant number of tokens each) instead of one contiguous allocation",
+            "A per-sequence block table maps logical block numbers to physical blocks scattered anywhere in GPU memory — exactly like an OS page table maps virtual addresses to physical ones",
+            "Blocks are allocated one at a time, on demand, as the sequence actually grows — never reserved for a worst case that might not happen",
+            "The attention kernel is rewritten to gather scattered physical blocks through the table at compute time, so the attention math itself is unchanged"
+          ],
+          "symbol": "square.grid.3x3.fill",
+          "table": null,
+          "id": "2a96d5bd-c5aa-4161-8168-8b54a0bd84be"
+        },
+        {
+          "kind": "architecture",
+          "title": "What Gets Shared, and What Doesn't",
+          "body": "Paging doesn't just cut waste — it unlocks memory sharing that a contiguous layout can't support.",
+          "bullets": [
+            "Parallel sampling (several completions from one prompt) shares the same physical blocks for the common prefix; only newly generated tokens get fresh blocks",
+            "Beam search shares ancestor blocks across sibling beams the same way",
+            "Shared blocks use copy-on-write: a beam only forks its own private copy of a block the moment it actually diverges from its siblings",
+            "This sharing is why the technique saves the most memory specifically on parallel-sampling and beam-search workloads, not single-sequence greedy decoding"
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null,
+          "id": "c12a7181-5f26-4db4-9f45-bee08e4c3d50"
+        },
+        {
+          "kind": "example",
+          "title": "A Concrete Walkthrough",
+          "body": "Say a GPU is serving 100 concurrent requests with lengths ranging from 50 to 2,000 tokens, using a max context of 2,048 and a block size of 16 tokens.",
+          "bullets": [
+            "Without paging: every one of the 100 requests reserves memory for 2,048 tokens regardless of actual length — most of that space sits empty for the short requests",
+            "With paging: a 50-token request allocates roughly 4 blocks (50 ÷ 16); a request that grows mid-generation just grabs one more block when it crosses each 16-token boundary",
+            "No request ever pays for tokens it hasn't generated yet, and no block sits reserved-but-idle",
+            "Net effect: the same GPU that could previously batch a couple dozen long requests can now batch several times as many, because freed memory becomes available batch slots"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "table": null,
+          "id": "e0e39330-53c3-454d-9fda-ddcbdc3946f3"
+        },
+        {
+          "kind": "comparison",
+          "title": "The Numbers From the PagedAttention Paper",
+          "body": "Reported in \"Efficient Memory Management for Large Language Model Serving with PagedAttention\" (Kwon et al., SOSP 2023), the paper that introduced the technique and now powers vLLM.",
+          "bullets": [],
+          "symbol": "chart.bar.xaxis",
+          "table": {
+            "headers": [
+              "Metric",
+              "Before",
+              "With PagedAttention"
+            ],
+            "rows": [
+              [
+                "KV cache memory waste",
+                "60-80%",
+                "under 4%"
+              ],
+              [
+                "Serving throughput vs. FasterTransformer",
+                "baseline",
+                "2-4x higher"
+              ],
+              [
+                "Serving throughput vs. Orca",
+                "baseline",
+                "2-4x higher"
+              ],
+              [
+                "Memory savings on parallel sampling / beam search",
+                "0% (no sharing)",
+                "up to ~55%"
+              ]
+            ]
+          },
+          "id": "4c886801-94b2-4dfa-afec-788715010061"
+        },
+        {
+          "kind": "concept",
+          "title": "Where Paging Doesn't Pay Off",
+          "body": "The block-table indirection is a real tradeoff, not a free lunch.",
+          "bullets": [
+            "Block-level indirection adds a small per-token lookup cost versus one flat contiguous array — rarely the bottleneck, but not zero",
+            "The attention kernel has to be custom-written to gather scattered blocks; you can't bolt this onto a naive attention implementation without rewriting the kernel",
+            "If a workload has few concurrent requests or uniformly short, predictable sequences, fragmentation barely exists in the first place — the win shrinks accordingly",
+            "Copy-on-write sharing needs per-block reference counting, bookkeeping that a server handling one sequence at a time doesn't need to pay for"
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null,
+          "id": "fa0e8fb8-4d3b-46cf-a653-d149c8f10c4d"
+        },
+        {
+          "kind": "takeaways",
+          "title": "A Memory Problem, Solved With an OS's Oldest Trick",
+          "body": null,
+          "bullets": [
+            "PagedAttention turned KV cache allocation from an upfront reservation into an on-demand paging problem",
+            "The core mechanism — indirection through a block table — is the same one operating systems have used for virtual memory since the 1960s",
+            "It's the default memory manager inside vLLM and has since influenced other serving engines",
+            "It fixes a memory-efficiency problem, not a scheduling one — pair it with continuous batching for the full throughput picture"
+          ],
+          "symbol": "flag.checkered",
+          "table": null,
+          "id": "d4ada87a-e8af-4597-9497-52e569a59172"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What specific problem does PagedAttention solve in LLM serving?",
+            "options": [
+              "It reduces the number of parameters in the model",
+              "It eliminates memory waste from reserving KV cache space upfront for the maximum possible sequence length",
+              "It compresses model weights through quantization",
+              "It speeds up the raw attention matrix multiplication"
+            ],
+            "correctIndex": 1,
+            "explanation": "PagedAttention targets memory fragmentation and waste caused by reserving a worst-case contiguous slab per request — not parameter count, weight compression, or the FLOPs of attention itself.",
+            "id": "b9df68b3-95a8-4f8e-8303-35efec62496f"
+          },
+          {
+            "prompt": "How does a PagedAttention block table resemble OS virtual memory?",
+            "options": [
+              "It maps logical blocks to scattered physical blocks, just as a page table maps virtual addresses to physical pages",
+              "It compresses tokens into smaller representations before storing them",
+              "It stores the entire KV cache on disk instead of GPU memory",
+              "It pre-allocates one contiguous array per sequence, like older systems"
+            ],
+            "correctIndex": 0,
+            "explanation": "The block table is the direct analog of a page table: physical blocks can live anywhere in memory, and the table is what lets the attention kernel find them. Option D describes the old, non-paged approach.",
+            "id": "15223e32-2629-4466-aa79-ec3adc8e41cc"
+          },
+          {
+            "prompt": "Why does parallel sampling or beam search save extra memory under PagedAttention?",
+            "options": [
+              "Because fewer output tokens are generated overall",
+              "Because shared-prefix blocks are reused across candidates via copy-on-write, only forking a block once it actually diverges",
+              "Because beams run sequentially instead of in parallel",
+              "Because beam search doesn't require a KV cache at all"
+            ],
+            "correctIndex": 1,
+            "explanation": "Copy-on-write lets multiple beams or sampled completions share the same physical blocks for their common prefix, forking a private copy only at the point where their tokens actually differ — the source of the reported ~55% savings on these workloads.",
+            "id": "d2222327-1270-4db1-b894-3d0eb65e8cb2"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (Kwon et al., SOSP 2023)",
+          "url": "https://arxiv.org/abs/2309.06180",
+          "id": "21e76c99-d942-4943-9e70-0deefd6ba55e"
+        },
+        {
+          "title": "vLLM: a high-throughput and memory-efficient inference and serving engine for LLMs",
+          "url": "https://github.com/vllm-project/vllm",
+          "id": "4dc819d1-1721-4117-8a3d-cc179e9e9238"
+        }
+      ],
+      "id": "03db2794-3e91-40fc-bfaf-c72bd50f6e63",
+      "publishedDate": "2026-12-01T06:47:17Z"
+    },
+    {
       "title": "Skills Over MCP: Servers Teach Claude, Not Just Tools",
       "subtitle": "A GitHub connector can now make Claude type the repo name before it deletes it.",
       "category": "AI Innovations",
@@ -11024,206 +11228,6 @@
       "references": [],
       "id": "9a5faa8d-adc9-4f9d-b50a-74300c820930",
       "publishedDate": "2026-11-23T18:46:38Z"
-    },
-    {
-      "id": "75c81ed6-94b3-4840-9f46-92ee6b1dbefe",
-      "title": "Claude Meetings: An AI Teammate Joins Your Video Calls",
-      "subtitle": "Beta on Google Meet lets Claude take notes, build docs, and answer questions live — without recording audio.",
-      "category": "AI News",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "claude-meetings",
-        "ai-agents",
-        "productivity",
-        "video-calls",
-        "anthropic"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "video.fill",
-      "summary": "Anthropic's Claude Meetings beta puts Claude inside Google Meet calls as a visible, consenting participant: it takes notes, builds live docs, answers questions, and asks permission before using any tool. It keeps transcripts and screen descriptions but never records audio, and Enterprise admins get stricter guest-handling defaults than Team plans.",
-      "slides": [
-        {
-          "id": "163e554f-f0e4-4bf9-8d21-d800a0ae9117",
-          "kind": "cover",
-          "title": "Claude Joins the Call — On Purpose, In the Open",
-          "bullets": [
-            "Beta rolling out now on Team and Enterprise plans",
-            "Works inside Google Meet, with other platforms 'coming soon'",
-            "Every teammate sees Claude's notice the moment it joins"
-          ],
-          "symbol": "video.fill",
-          "body": null,
-          "table": null
-        },
-        {
-          "id": "b88aab2e-4f74-4c6a-9248-5beb57a99281",
-          "kind": "problem",
-          "title": "Meeting Notes Die the Moment the Call Ends",
-          "body": "Action items get lost in someone's notebook, half the room forgets who owns what, and nobody wants to be the designated note-taker every single meeting.",
-          "bullets": [
-            "Most 'AI notetaker' bots only passively transcribe — they can't act",
-            "Looking something up mid-meeting means breaking the conversation to go search",
-            "Whoever takes notes rarely has time to also chase down the follow-ups"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "a58a69fb-5b00-477a-97e7-bc632c37a56f",
-          "kind": "solution",
-          "title": "Claude Can Work the Meeting, Not Just Record It",
-          "body": "Teammates ask Claude questions out loud or in chat; by default it answers in writing so it doesn't talk over anyone.",
-          "bullets": [
-            "Builds docs, whiteboards, and other artifacts live while people co-edit them",
-            "Writes notes and action items as the conversation happens",
-            "Asks for approval before using a connected tool, then posts the result in chat",
-            "Shares a recap with the team before the meeting ends"
-          ],
-          "symbol": "doc.text.fill",
-          "table": null
-        },
-        {
-          "id": "508402ca-9656-4dd8-b8ec-b95ce96c8633",
-          "kind": "example",
-          "title": "A Live Lookup, Approved Mid-Call",
-          "body": "Picture a budget review: someone asks what last year's offsite cost. Claude asks permission to check the connected finance tool, gets a thumbs-up, and posts the number in the meeting chat before the next person finishes their sentence.",
-          "bullets": [
-            "Ask-once model: approve a tool once, and that approval carries forward for the rest of the call",
-            "Chat answers are visible to everyone on the call, not just the person who asked",
-            "After the call, anyone invited can reopen the meeting's claude.ai page and ask follow-up questions"
-          ],
-          "symbol": "magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "9a03a27d-0445-4515-bb45-9da779a4d9be",
-          "kind": "architecture",
-          "title": "Team vs. Enterprise: Different Defaults, Same Guardrails",
-          "bullets": [
-            "Team plans: inviting Claude is on by default; admins can turn it off org-wide",
-            "Enterprise plans: admins opt groups in, instead of defaulting to on",
-            "Notes and transcripts are free on both plans during the beta; building docs/whiteboards stays free through February 10, 2027",
-            "Not yet offered to organizations running zero data retention, HIPAA-ready, or customer-managed encryption key configurations"
-          ],
-          "symbol": "building.2.fill",
-          "body": null,
-          "table": null
-        },
-        {
-          "id": "8eeba6e3-4cf0-4b4e-891f-7a856704270e",
-          "kind": "comparison",
-          "title": "Visible Participant, Not a Silent Recorder",
-          "table": {
-            "headers": [
-              "",
-              "Claude Meetings",
-              "Typical AI notetaker bot"
-            ],
-            "rows": [
-              [
-                "What it does",
-                "Joins visibly, answers questions, builds docs/whiteboards live",
-                "Passively transcribes and summarizes afterward"
-              ],
-              [
-                "Tool use",
-                "Asks permission, then uses connected tools mid-call",
-                "None — transcript only"
-              ],
-              [
-                "Audio",
-                "Never recorded",
-                "Often recorded for playback"
-              ],
-              [
-                "Guest handling",
-                "Differs by plan (Team vs. Enterprise)",
-                "Usually the same for everyone"
-              ]
-            ]
-          },
-          "symbol": "tablecells",
-          "bullets": [],
-          "body": null
-        },
-        {
-          "id": "4becb703-922f-4360-9a5c-ebf6c42a01b6",
-          "kind": "concept",
-          "title": "Consent Isn't Automatic — Read the Guest Rules",
-          "body": "Anthropic tells admins to confirm every participant agrees to being transcribed before turning on auto-join, because what Claude does with outside guests depends entirely on which plan an org is on.",
-          "bullets": [
-            "On Team plans, Claude joins calls with outside guests by default; admins can disable that",
-            "On Enterprise plans, Claude stays out of guest calls by default and leaves if a guest joins mid-call, unless an admin allows it — and even then won't reply in chat",
-            "A guest's own words still end up in the notes and transcript either way",
-            "Google Meet is the only supported platform today; everything else is 'coming soon'"
-          ],
-          "symbol": "hand.raised.fill",
-          "table": null
-        },
-        {
-          "id": "453d3053-03e8-4fd6-98cd-3c2b0ad1aa04",
-          "kind": "takeaways",
-          "title": "What to Remember About Claude Meetings",
-          "bullets": [
-            "Claude Meetings (beta) joins Google Meet calls as a visible participant — not a silent recorder",
-            "It writes notes/action items, builds live docs, and can use tools with per-person permission",
-            "It keeps transcripts and screen descriptions, but never audio",
-            "Default behavior toward outside guests is opposite on Team vs. Enterprise — check which one you're on before enabling auto-join"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "body": null,
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "58d36acf-e536-4828-b43f-4f5705043151",
-            "prompt": "What does Claude Meetings retain from a call it joins?",
-            "options": [
-              "Audio recordings of the full call",
-              "Transcript, summary, and screen descriptions — but not audio",
-              "Only a one-line summary",
-              "Nothing; it only answers live"
-            ],
-            "correctIndex": 1,
-            "explanation": "Anthropic designed it to skip audio retention entirely — it keeps the transcript, a summary, and descriptions of what was on-screen, enough context for follow-up questions without storing recordings."
-          },
-          {
-            "id": "7a92af0f-3d34-49b9-a825-8a421065e9e3",
-            "prompt": "On Enterprise plans, what happens by default when an outside guest joins a call Claude is in?",
-            "options": [
-              "Claude leaves the call unless an admin has allowed guest access",
-              "Claude mutes itself but keeps working",
-              "Claude immediately starts recording audio as a safeguard",
-              "Nothing changes — Enterprise behaves exactly like Team"
-            ],
-            "correctIndex": 0,
-            "explanation": "Enterprise defaults are stricter than Team: Claude exits guest calls unless an admin explicitly allows it, and even when allowed it won't reply in chat — though the guest's statements still land in the notes."
-          },
-          {
-            "id": "fb2c9f96-9b5b-4bbd-9046-7d6dbc8c7ba9",
-            "prompt": "How does Claude handle requests to use a connected tool mid-meeting?",
-            "options": [
-              "It uses any connected tool automatically without asking",
-              "It asks for permission the first time, then that approval carries forward for the rest of the call",
-              "It refuses to use tools during calls entirely",
-              "It emails the admin for approval after the call ends"
-            ],
-            "correctIndex": 1,
-            "explanation": "The permission model is ask-once: approve a tool the first time it's needed, and Claude can keep using it for the remainder of that call without re-asking each time."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "115bfd12-361f-4c33-bd87-9d0c1ba344e8",
-          "title": "Introducing Claude Meetings, now in beta — Anthropic",
-          "url": "https://claude.com/resources/articles/claude-meetings"
-        }
-      ],
-      "publishedDate": "2026-11-23T12:50:06Z"
     }
   ]
 }
