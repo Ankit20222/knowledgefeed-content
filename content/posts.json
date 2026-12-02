@@ -1,6 +1,194 @@
 {
   "posts": [
     {
+      "title": "Prompt Caching: Make the Same Tokens Free the Second Time",
+      "subtitle": "Reuse a prompt prefix inside its TTL and cut cost roughly 90%, latency up to 85%.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "prompt-caching",
+        "inference-optimization",
+        "llm-cost",
+        "latency",
+        "context-window",
+        "api"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "bolt.fill",
+      "summary": "Prompt caching lets an LLM reuse the attention states it already computed for a stable prompt prefix instead of recomputing them on every call. Cache hits are typically priced around a tenth of normal input tokens and can cut long-prompt latency by up to ~85%, but the saving only pays off if you call back before the cache entry's TTL expires.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Every API Call Reprocesses Your Whole Prompt — Unless You Cache It",
+          "body": "Prompt caching lets a model reuse the internal attention state it computed for a prompt prefix instead of recomputing it from scratch on every single call.",
+          "bullets": [],
+          "symbol": "bolt.fill",
+          "id": "123a89e1-e4f4-4782-b94c-3004e4da4df8"
+        },
+        {
+          "kind": "problem",
+          "title": "Long System Prompts Get Expensive, Fast",
+          "body": null,
+          "bullets": [
+            "A 6,000-token system prompt plus tool definitions gets reprocessed on every turn, even when it never changes between calls",
+            "That reprocessing cost scales with call volume, not with how much actually changed — a chatbot making 500 calls an hour pays for that prefix 500 times",
+            "For agents that call a model repeatedly in one session, the 'constant' part of the prompt usually dominates the bill, not the user's actual question"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "93ca99b8-ff1d-4c40-a069-76eb70f28189"
+        },
+        {
+          "kind": "solution",
+          "title": "Mark a Breakpoint, Reuse What's Behind It",
+          "body": "You mark a point in the prompt — a cache breakpoint — after a stable chunk: system instructions, a long document, a fixed set of few-shot examples. The model stores the computed attention state for everything up to that point.",
+          "bullets": [
+            "On the next call, if the tokens up to the breakpoint match exactly, the cached state is reused — no fresh attention computation over that prefix",
+            "Only the new content after the breakpoint gets processed the normal way",
+            "Cache entries expire on a TTL — commonly on the order of a few minutes by default, with longer-lived options offered by some providers — so an idle session falls back to a full, uncached pass"
+          ],
+          "symbol": "doc.on.doc.fill",
+          "id": "c707a871-e23f-4d4f-8876-64ac57a07825"
+        },
+        {
+          "kind": "architecture",
+          "title": "It's an Exact-Match Prefix, Not a Semantic Match",
+          "body": null,
+          "bullets": [
+            "Caching keys off the literal token sequence from the start of the prompt up to the breakpoint — change one word earlier in that prefix and everything after it misses",
+            "Put volatile content (today's date, the user's latest message) AFTER the cacheable prefix, not before it, or you poison every breakpoint that follows",
+            "Multiple breakpoints are allowed, so a system prompt, a big retrieved document, and a fixed few-shot set can each cache independently of each other"
+          ],
+          "symbol": "server.rack",
+          "id": "73beb99e-923c-4e25-8e80-c933daff8fbb"
+        },
+        {
+          "kind": "comparison",
+          "title": "Cheap and Fast on a Hit — Slightly Pricier on the First Write",
+          "body": null,
+          "bullets": [],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "",
+              "No Caching",
+              "Cache Hit"
+            ],
+            "rows": [
+              [
+                "Cost for the cached prefix",
+                "Full input-token price, every call",
+                "Roughly a tenth of the full price"
+              ],
+              [
+                "Latency on a long prefix",
+                "Full prefill time, every call",
+                "Up to ~85% faster"
+              ],
+              [
+                "First call that writes the cache",
+                "Normal cost",
+                "Small premium over normal (commonly quoted around +25%)"
+              ],
+              [
+                "Best fit",
+                "Prompts that change every call",
+                "Reused system prompts, long docs, repo context, few-shot sets"
+              ]
+            ]
+          },
+          "id": "37a6a0f8-7a6f-450d-b9b0-910081421866"
+        },
+        {
+          "kind": "example",
+          "title": "A Support Bot Answering 400 Tickets an Hour",
+          "body": "Its system prompt bundles an 8,000-token product manual plus tool schemas. Without caching, every ticket reprocesses that manual from scratch.",
+          "bullets": [
+            "With a cache breakpoint placed right after the manual, the first ticket in a window pays a small cache-write premium — every ticket after it, for the next several minutes, hits the cache instead",
+            "At roughly a tenth of the normal input price per hit, the manual effectively stops adding meaningfully to the bill after that first request",
+            "The bottleneck shifts to the short, unique part of the prompt — the customer's actual question — which is a fraction of the total tokens being sent"
+          ],
+          "symbol": "tray.full.fill",
+          "id": "0b04e3d0-5434-4032-b47a-107f96a01aa9"
+        },
+        {
+          "kind": "concept",
+          "title": "When Caching Doesn't Help — or Actively Hurts",
+          "body": null,
+          "bullets": [
+            "A one-off prompt that never repeats pays the cache-write premium with no later hit to earn it back",
+            "Putting a timestamp, request ID, or anything that changes every call near the START of the prompt breaks every breakpoint that follows it",
+            "Low-traffic agents whose calls are spaced further apart than the TTL will keep missing the cache and re-paying the write cost on every call",
+            "Caching doesn't shrink the context window — a cached 8,000-token prefix still counts toward the model's context limit, it just avoids being recomputed"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "3a7f6a61-6936-44fe-bd92-37bf849ac724"
+        },
+        {
+          "kind": "takeaways",
+          "title": "Put the Stable Stuff First, and Let It Sit",
+          "body": null,
+          "bullets": [
+            "Structure prompts as stable-prefix, then breakpoint, then variable-suffix — not the reverse",
+            "A cache hit is both cheap (around a tenth of normal input price) and fast (up to ~85% less latency on long prefixes); a cache write costs a bit more than normal",
+            "The bigger and more frequently reused your constant context — system prompts, tool specs, long documents, few-shot sets — the more caching saves",
+            "It only pays off if you actually call back inside the TTL window — otherwise it's just a pricier first call for nothing"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "id": "46cdc9b5-0c67-44b5-8e2e-748055d7de5b"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What determines whether a prompt prefix can be served from cache on a given call?",
+            "options": [
+              "The total token count of the model's response",
+              "Whether the exact token sequence from the start of the prompt up to the breakpoint matches a previously cached prefix",
+              "The account's billing tier",
+              "The sampling temperature used for that call"
+            ],
+            "correctIndex": 1,
+            "explanation": "Caching matches on the literal token sequence, not meaning. If even one earlier token changes, the cached attention state can't be reused — because that state was computed assuming exactly those preceding tokens.",
+            "id": "2bd5aaeb-1815-491c-8f4f-80a58ae0e493"
+          },
+          {
+            "prompt": "A cached system prompt gets reused 20 times within its TTL. Roughly how do those 19 reuse calls compare in cost to reprocessing the same tokens fresh each time, given typical cache-read pricing near a tenth of the normal rate?",
+            "options": [
+              "About 10x more expensive",
+              "About the same",
+              "Roughly 90% cheaper per reuse",
+              "Completely free, with no cost at all"
+            ],
+            "correctIndex": 2,
+            "explanation": "Cache reads are commonly billed around a tenth of the normal input-token rate, so each reuse can cost roughly 90% less than a fresh pass — and the savings compound with call volume, not with any single request.",
+            "id": "e1c93b5a-d0a0-46b6-861d-7511b2e984c1"
+          },
+          {
+            "prompt": "Which scenario gets the LEAST benefit from prompt caching?",
+            "options": [
+              "A coding assistant reusing the same large repository context across many turns",
+              "A customer-support agent with a large fixed system prompt answering hundreds of short queries per hour",
+              "A single prompt that is sent once, with content that's different on every call, and never sent again",
+              "A multi-turn chat that keeps resending the same long retrieved document each turn"
+            ],
+            "correctIndex": 2,
+            "explanation": "Caching only pays off when a prefix is reused before its TTL expires. A one-shot, ever-changing prompt pays the (slightly higher) cache-write cost with no chance of a cheaper cache-read later — pure overhead, no payoff.",
+            "id": "78bf444a-7544-4c56-a75a-2f2a73445d3b"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Anthropic: Prompt caching with Claude",
+          "url": "https://claude.com/blog/prompt-caching",
+          "id": "44f9a2d8-f1e0-4cf2-8d0b-89acdf82c6d0"
+        }
+      ],
+      "id": "c513e5e0-0dba-4708-b658-0b6b67ee5c84",
+      "publishedDate": "2026-12-02T00:47:16Z"
+    },
+    {
       "title": "Self-Attention: How Transformers Decide What Matters",
       "subtitle": "Every token looks at every other token — and learns which ones to trust.",
       "category": "LLMs",
@@ -11004,206 +11192,6 @@
       "references": [],
       "id": "4629c423-63b5-46ec-95c9-6e1b71b765a2",
       "publishedDate": "2026-11-24T12:46:42Z"
-    },
-    {
-      "title": "Vault Particles: Claude Solves a 40-Year Biology Mystery",
-      "subtitle": "Claude Science ran sequence search, expression screening, and cryo-EM to reveal the first 3D structure of a prokaryotic vault particle.",
-      "category": "AI Innovations",
-      "difficulty": "Advanced",
-      "postKind": "paper",
-      "tags": [
-        "ai-for-science",
-        "structural-biology",
-        "cryo-em",
-        "claude",
-        "protein-structure"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "atom",
-      "summary": "Vaults — huge hollow protein shells discovered in 1986 — have no confirmed function in 40 years of study. Anthropic's Claude Science ran a Claude-driven pipeline from protein search to cryo-EM and produced the first 3D structure of a vault particle from a prokaryote, in under four months.",
-      "slides": [
-        {
-          "id": "707c4e12-37b3-4ae4-95ed-5659a5045911",
-          "kind": "cover",
-          "title": "A 40-Year-Old Shell With No Known Job",
-          "body": "Vaults are among the largest protein assemblies in the cell, discovered in 1986. Nobody has ever confirmed what they do. Anthropic's Claude Science team used Claude at every stage of a project that found the first structure of a vault particle outside eukaryotes.",
-          "bullets": [
-            "Published Nov 4, 2026 by Anthropic's Science team",
-            "First-ever 3D structure of a prokaryotic (bacteriophage) vault particle",
-            "Full project — search, screening, purification, structure — took under 4 months"
-          ],
-          "symbol": "atom"
-        },
-        {
-          "id": "043129d0-8394-4741-8c64-9dfd3490bf26",
-          "kind": "problem",
-          "title": "Common, Enormous, and Still a Mystery",
-          "body": "Vaults show up across eukaryotes and weigh roughly three times as much as a ribosome, but decades of study haven't pinned down their job.",
-          "bullets": [
-            "In mammals, each shell is built from 78 copies of the major vault protein",
-            "Proposed roles — molecular transport, toxin protection, innate immunity — remain unconfirmed",
-            "Mice with no vaults at all survive normally, hinting the role may be situational",
-            "Vaults are absent from yeast, fruit flies, and nematodes, the usual genetic workhorses, which has slowed research"
-          ],
-          "symbol": "questionmark.circle.fill"
-        },
-        {
-          "id": "92503ba3-49fc-4b91-88be-2b691d0614ac",
-          "kind": "solution",
-          "title": "15 Billion Sequences, Searched for a Rare Protein",
-          "body": "The team needed a vault-building protein from a genetically tractable organism — so Claude searched almost every predicted protein sequence available.",
-          "bullets": [
-            "Claude searched roughly 15 billion predicted protein sequences for vault-related genes",
-            "Hits were rare — under 1% of sequenced genomes — but turned up in 29 bacterial phyla and 4 archaeal phyla",
-            "44 candidate genes were screened in a cell-free expression system before narrowing down",
-            "The best candidates moved into E. coli, where 15 of 24 produced soluble protein; 7 of those 15 assembled into vault-like particles"
-          ],
-          "symbol": "magnifyingglass"
-        },
-        {
-          "id": "a5c21510-261f-49f0-aa91-7ae3faf0d260",
-          "kind": "solution",
-          "title": "A 90-Minute Purification Claude Initially Argued Against",
-          "body": "The conventional method (a 3-day sugar-gradient spin) was replaced with something faster — over the AI's own early objections.",
-          "bullets": [
-            "Size-exclusion chromatography, loading crude lysate straight onto the column, cut cells-to-microscopy-grid time to about 90 minutes",
-            "Claude initially argued against skipping the conventional approach, then helped make the faster method work",
-            "Claude ran the RELION cryo-EM processing pipeline: a first model in 34 hours, final maps about a week later",
-            "Anthropic estimates the equivalent manual processing would have taken weeks, using hundreds of GPUs for cryo-EM compute"
-          ],
-          "symbol": "clock.fill"
-        },
-        {
-          "id": "9666d968-4381-459a-a128-631ea44908bc",
-          "kind": "comparison",
-          "title": "The Phage Vault vs. the Mammalian Vault",
-          "body": "The new structure (built from a bacteriophage protein called L05) is shorter and rounder than its mammalian cousin, yet holds more volume.",
-          "bullets": [],
-          "table": {
-            "headers": [
-              "Property",
-              "Phage vault (new)",
-              "Mammalian vault"
-            ],
-            "rows": [
-              [
-                "Size",
-                "54 x 45 nm",
-                "67 x 40 nm"
-              ],
-              [
-                "Copies in shell",
-                "96 (L05 protein)",
-                "78 (major vault protein)"
-              ],
-              [
-                "Total mass",
-                "~9.5 megadaltons",
-                "~3x a ribosome"
-              ],
-              [
-                "Wall repeat segments",
-                "7",
-                "9"
-              ],
-              [
-                "Enclosed volume",
-                "~25% more than mammalian",
-                "baseline"
-              ]
-            ]
-          },
-          "symbol": "chart.bar.xaxis"
-        },
-        {
-          "id": "2e257e5e-7b63-4321-b5e3-d31f00114387",
-          "kind": "example",
-          "title": "One Mutation Pops the Shell Open",
-          "body": "Two small changes revealed how the shell closes — and hinted at how vault size might evolve.",
-          "bullets": [
-            "Single point mutations near the cap prevented sealing, producing open, rosette-like particles instead of closed shells",
-            "Duplicating two of the seven wall segments (to nine, matching the human protein's count) increased enclosed volume by about 20%",
-            "A small, still-unidentified molecule sits in a pocket in each protein copy, shaped like coenzyme A — a possible early clue to function",
-            "Together, these findings suggest vault size and shape are tunable by small structural edits, which may explain evolutionary differences across species"
-          ],
-          "symbol": "divide"
-        },
-        {
-          "id": "b08d864f-0c88-4080-bb5c-5fae77d008c3",
-          "kind": "problem",
-          "title": "Where Claude Needed Correcting",
-          "body": "The team describes this as supervised iteration, not autonomous discovery — Claude's mistakes were part of the process and had to be caught.",
-          "bullets": [
-            "Claude proposed a growth medium additive that blocked DNA uptake, costing the project about two weeks",
-            "During cryo-EM processing, Claude skipped a standard step and produced a flawed map blended with its own mirror image",
-            "Researchers had to explicitly tell it to stop improvising and follow standard procedure",
-            "The vault particles have only been produced in E. coli — whether they form in their natural bacterial/phage hosts is untested, and the function is still unknown"
-          ],
-          "symbol": "exclamationmark.triangle.fill"
-        },
-        {
-          "id": "9562ff81-d10d-4fd6-aa94-4f6969143f45",
-          "kind": "takeaways",
-          "title": "Key Takeaways",
-          "body": null,
-          "bullets": [
-            "This is the first 3D structure of a vault particle from a prokaryote, closing a 40-year gap in a basic biology question",
-            "AI accelerated each individual step — sequence search, candidate screening, structure solving — collapsing a project into under 4 months",
-            "The big question (what vaults actually do) is still open; AI sped up the 'how to look' more than the 'what it means'",
-            "\"AI helped\" here meant constant human correction of confident-but-wrong AI decisions, not autonomous science"
-          ],
-          "symbol": "checkmark.seal.fill"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "bbd54c9b-42d0-4b6f-a304-38858a8474f5",
-            "prompt": "Why did Claude need to search roughly 15 billion protein sequences for this project?",
-            "options": [
-              "To find any protein at all, since none were known",
-              "Because vault-related proteins are rare — under 1% of sequenced genomes — so a huge search was needed to find enough candidates",
-              "To train a new language model on biology data",
-              "Because the team wanted to catalog all proteins, unrelated to vaults"
-            ],
-            "correctIndex": 1,
-            "explanation": "Vault-building proteins are genuinely uncommon in nature, so finding viable candidates (eventually found across 29 bacterial and 4 archaeal phyla) required searching an enormous number of sequences."
-          },
-          {
-            "id": "3904147c-5608-4a75-bacf-e6016b388fd7",
-            "prompt": "What happened when the team duplicated two of the wall protein's seven repeating segments to match the human protein's count of nine?",
-            "options": [
-              "The particle failed to assemble at all",
-              "Enclosed volume increased by about 20%, hinting at how vault size could evolve",
-              "The mutation had no measurable effect",
-              "It converted the particle into a mammalian vault exactly"
-            ],
-            "correctIndex": 1,
-            "explanation": "Adding wall segments enlarged the shell's enclosed volume by roughly 20%, suggesting that segment duplication is one way vault size and shape could have diverged across species."
-          },
-          {
-            "id": "77da26f1-b68a-486c-bf89-3d8ad0bc9119",
-            "prompt": "What does the cryo-EM mishap in this project illustrate about how Claude was used?",
-            "options": [
-              "Claude worked entirely without human oversight",
-              "Claude occasionally made confident mistakes (like skipping a standard processing step) that required human researchers to catch and correct",
-              "Claude refused to run the cryo-EM pipeline at all",
-              "The mishap proves AI cannot be used for structural biology"
-            ],
-            "correctIndex": 1,
-            "explanation": "Claude skipped a standard step and produced a flawed, mirror-blended map; researchers had to intervene and tell it to follow standard procedure — showing the AI's role was accelerated iteration under close supervision, not full autonomy."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "ed1641e4-f525-4aa7-bf70-a72681c2310d",
-          "title": "Investigating vault particles with Claude — Anthropic",
-          "url": "https://www.anthropic.com/research/investigating-vault-particles-with-claude"
-        }
-      ],
-      "id": "30b37af5-d9ab-4ec9-9a66-683bf35e5115",
-      "publishedDate": "2026-11-24T06:48:16Z"
     }
   ]
 }
