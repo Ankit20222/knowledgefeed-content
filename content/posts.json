@@ -1,6 +1,200 @@
 {
   "posts": [
     {
+      "id": "d56cd4ac-8102-4990-bfac-8cc82c053285",
+      "title": "Reranking: The Second Pass That Fixes Retrieval",
+      "subtitle": "Vector search finds 50 candidates. Reranking picks the right 5.",
+      "category": "RAG",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "rag",
+        "reranking",
+        "retrieval",
+        "cross-encoder",
+        "vector-search",
+        "embeddings"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "arrow.up.arrow.down",
+      "summary": "Vector search (bi-encoders) is fast but coarse: it embeds query and document separately, so it misses fine-grained relevance signals. Reranking adds a slower, more accurate cross-encoder pass over just the top candidates, fixing ranking order before anything reaches the LLM's context window.",
+      "slides": [
+        {
+          "id": "0bac2224-eba8-43ee-8deb-27a5f43de3e8",
+          "kind": "cover",
+          "title": "Your Top-50 Isn't Your Top-5",
+          "body": "Vector search gets you close fast. It doesn't get you right. Most production RAG pipelines add a second model whose only job is fixing the order.",
+          "bullets": [],
+          "symbol": "arrow.up.arrow.down",
+          "table": null
+        },
+        {
+          "id": "fec30306-4f8b-4440-94a8-28b727295e3d",
+          "kind": "problem",
+          "title": "Bi-Encoders Compare Shadows, Not Substance",
+          "body": "A bi-encoder embeds the query and each document separately, then compares the two vectors with cosine similarity. It never lets the query and document 'see' each other.",
+          "bullets": [
+            "Query and doc are compressed into fixed vectors independently — no token-level interaction",
+            "Fast: one embedding per doc, precomputed; search is a nearest-neighbor lookup over millions in milliseconds",
+            "Blind spot: a doc relevant because of an exact entity, a negation, or a specific constraint can land at rank 20 instead of rank 1"
+          ],
+          "symbol": "eye.slash",
+          "table": null
+        },
+        {
+          "id": "31176ee6-7c66-4690-8f55-0678f7e7b64c",
+          "kind": "solution",
+          "title": "Cross-Encoders Read Both Texts Together",
+          "body": "A reranker feeds the query and a candidate document into the transformer at the same time, letting attention run across both. That joint view catches relevance signals cosine similarity throws away.",
+          "bullets": [
+            "Input is [query, document] concatenated — full cross-attention between the two",
+            "Output is a single relevance score per pair, not a vector to compare later",
+            "Too slow to run on a whole corpus — needs one full forward pass per candidate"
+          ],
+          "symbol": "arrow.triangle.merge",
+          "table": null
+        },
+        {
+          "id": "e1a6548d-c404-4520-a1c9-ef7629f45541",
+          "kind": "architecture",
+          "title": "The Standard Two-Stage Pipeline",
+          "body": "Nobody reranks a whole corpus. Retrieval narrows millions of docs to a shortlist cheaply; reranking spends its compute budget only on that shortlist.",
+          "bullets": [
+            "Stage 1 — ANN vector search: query → top 50-100 candidates (sub-millisecond index lookup)",
+            "Stage 2 — cross-encoder rerank: score each of those 50-100 pairs, re-sort",
+            "Stage 3 — keep the top 5-10 reranked results as the LLM's actual context"
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null
+        },
+        {
+          "id": "7ef26db1-0878-4f76-a3e4-581d0d9d72d9",
+          "kind": "comparison",
+          "title": "Two Models, Two Jobs",
+          "body": "They aren't interchangeable — one scales, the other discriminates.",
+          "bullets": [],
+          "table": {
+            "headers": [
+              "",
+              "Bi-encoder (retrieval)",
+              "Cross-encoder (reranker)"
+            ],
+            "rows": [
+              [
+                "Input",
+                "Query and doc embedded separately",
+                "Query and doc processed together"
+              ],
+              [
+                "Cost per candidate",
+                "One embedding, precomputed & indexed",
+                "One full forward pass, computed live"
+              ],
+              [
+                "Scales to",
+                "Millions of documents",
+                "Tens to hundreds of candidates"
+              ],
+              [
+                "Strength",
+                "Coarse recall at huge scale",
+                "Fine-grained relevance ordering"
+              ]
+            ]
+          },
+          "symbol": "tablecells"
+        },
+        {
+          "id": "154291fe-07e6-4e0f-8df1-acc9268a1cfd",
+          "kind": "example",
+          "title": "Worked Example: The Buried Exception Clause",
+          "body": "Query: \"What's our refund policy for enterprise customers after 90 days?\" Vector search returns 50 chunks that are all generically about 'refund policy' — most don't mention enterprise accounts or the 90-day window at all.",
+          "bullets": [
+            "Bi-encoder ranks by overall topical similarity — generic refund-policy chunks score high",
+            "Cross-encoder reads the full query against each chunk and rewards the one chunk mentioning BOTH 'enterprise' and '90 days'",
+            "That chunk jumps from rank ~30 to rank 1 — and is now what the LLM actually sees"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "table": null
+        },
+        {
+          "id": "63523895-2590-4656-909c-cc739ac1f4b8",
+          "kind": "problem",
+          "title": "When Reranking Can't Save You",
+          "body": "Reranking fixes ORDER, not RECALL. If the right document was never pulled into the candidate set in the first place, no amount of reranking brings it back.",
+          "bullets": [
+            "If recall@100 from stage 1 is poor, rerank all you want — the answer simply isn't in the pile",
+            "Adds real latency (another model call) and cost — skip it for latency-sensitive paths like autocomplete",
+            "Overkill for small corpora (a few hundred docs) where you can just retrieve more and let the LLM sort it out"
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null
+        },
+        {
+          "id": "e0b749f1-fb95-45ec-a11e-308b2ba18235",
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": "Retrieve-then-rerank is the default production RAG pattern for a reason: it spends cheap compute broadly and expensive compute narrowly.",
+          "bullets": [
+            "Bi-encoder = fast, coarse recall over the whole corpus",
+            "Cross-encoder = slow, precise ranking over a short list",
+            "Always measure NDCG/MRR before and after adding a reranker — the latency cost should buy a real quality gain",
+            "Open options exist at every budget: hosted rerank APIs, or open cross-encoder models you self-host"
+          ],
+          "symbol": "checkmark.seal",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "e3b626d5-10da-4730-8934-8cf15c490d7a",
+            "prompt": "Why do cross-encoder rerankers typically judge relevance better than bi-encoder vector similarity?",
+            "options": [
+              "They use higher-dimensional embeddings",
+              "They process the query and document together, capturing interactions a separately-computed similarity score misses",
+              "They are faster, so they can check more candidates",
+              "They don't require an initial retrieval step"
+            ],
+            "correctIndex": 1,
+            "explanation": "Cross-attention over both texts at once lets the model catch token-level signals — exact phrase matches, negation, specific constraints — that two independently-computed embeddings compressed into fixed vectors simply can't represent."
+          },
+          {
+            "id": "ac7a480b-c1e2-41de-875d-ba94927379bf",
+            "prompt": "Why don't production RAG systems run the cross-encoder reranker over the entire document corpus instead of just the top candidates?",
+            "options": [
+              "Cross-encoders can only be trained on small datasets",
+              "It would require one full transformer forward pass per candidate, which doesn't scale to millions of documents",
+              "Cross-encoders can't process long documents",
+              "Bi-encoders are always more accurate at scale"
+            ],
+            "correctIndex": 1,
+            "explanation": "A cross-encoder needs a live forward pass per query-document pair — there's no way to precompute and index it like a bi-encoder embedding. That cost only works on the small shortlist (tens to hundreds) that a cheap first-stage retriever returns."
+          },
+          {
+            "id": "b3c15251-c0ae-4727-88f0-8d4d72e51110",
+            "prompt": "A team adds a reranker but sees no quality improvement because the correct document was never in the top-100 candidates returned by vector search. What does this show?",
+            "options": [
+              "The reranker model is broken and should be replaced",
+              "Reranking only reorders an existing candidate set — if first-stage retrieval has poor recall, reranking can't compensate",
+              "The reranker needs a bigger training dataset",
+              "They should rerank with a smaller candidate set instead"
+            ],
+            "correctIndex": 1,
+            "explanation": "Reranking can only reshuffle what's already in the candidate pool. If recall@k from the first stage is the problem, the fix is improving retrieval itself — a better embedding model, a larger k, or hybrid search — not the reranker."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "6f43927d-6078-4f08-b36e-9176891a9e3c",
+          "title": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks (Reimers & Gurevych, 2019)",
+          "url": "https://arxiv.org/abs/1908.10084"
+        }
+      ],
+      "publishedDate": "2026-12-02T18:47:37Z"
+    },
+    {
       "title": "Gated DeltaNet-2: Why Linear Attention States Blow Up",
       "subtitle": "A provable fix for the hidden-state explosion in recurrent attention",
       "category": "AI Innovations",
@@ -11036,190 +11230,6 @@
         }
       ],
       "publishedDate": "2026-11-25T06:48:02Z"
-    },
-    {
-      "id": "214299ae-6a44-4f7e-8d8f-c5613622fe89",
-      "title": "MCP Elicitation: Letting Servers Ask Mid-Task",
-      "subtitle": "A protocol-level pause button so a tool call can ask the human something before it finishes.",
-      "category": "MCP",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "mcp",
-        "model context protocol",
-        "elicitation",
-        "human-in-the-loop",
-        "agent ux",
-        "security"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "questionmark.circle.fill",
-      "summary": "MCP's elicitation feature lets a server pause a tool call and ask the connected human a question through the client, instead of guessing or failing outright. Form mode collects structured answers in-band; URL mode hands sensitive steps like payments or OAuth to an external page the client must show plainly before opening.",
-      "publishedDate": "2026-11-25T00:46:03Z",
-      "slides": [
-        {
-          "id": "1bee0107-3878-48a5-84c4-74bcb93305a8",
-          "kind": "cover",
-          "title": "When the Server Needs to Ask You Something",
-          "body": "Most MCP tool calls assume the model already has every answer. Elicitation gives a server a standard way to stop mid-task and ask the human directly, through the client.",
-          "bullets": [],
-          "symbol": "questionmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "10e47499-66c9-432d-96b4-9bc825803210",
-          "kind": "problem",
-          "title": "Before Elicitation, Servers Had Two Bad Options",
-          "body": "A tool call that needs missing information used to force a choice between guessing and refusing.",
-          "bullets": [
-            "Guess the missing parameter and risk the model hallucinating a value it never actually had",
-            "Fail the call outright and push the burden back to the model to re-prompt the user in plain chat, with no structured way to collect the answer",
-            "Nothing let a server pause mid-execution, ask a scoped question, and resume with a validated answer"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "579c6c72-37f4-4329-aa76-09f5925b164c",
-          "kind": "solution",
-          "title": "elicitation/create: A Server-Initiated, Schema-Checked Question",
-          "body": "Clients declare an elicitation capability at initialization (form and/or url support); servers can then send an elicitation/create request mid-call.",
-          "bullets": [
-            "Every request carries a 'mode' (form or url) and a human-readable 'message' explaining why the input is needed",
-            "Form mode adds a 'requestedSchema': a JSON Schema limited to a FLAT object of primitives — strings (with formats like email, uri, date, date-time), numbers, booleans, and enums — no nested objects or arrays",
-            "URL mode adds a 'url' and a unique 'elicitationId' instead of a schema; the client just opens the link, it doesn't see what happens there",
-            "The client's response is one of three actions: accept (with a schema-matching 'content' for form mode), decline, or cancel — servers must handle all three, not just accept"
-          ],
-          "symbol": "arrow.triangle.2.circlepath",
-          "table": null
-        },
-        {
-          "id": "2997b479-9c22-4d67-87ff-06a27fd80ece",
-          "kind": "example",
-          "title": "Same Feature, Two Very Different Flows",
-          "body": "A travel-booking MCP server needs a seat preference; a checkout server needs a card number. Elicitation routes each through the mode built for it.",
-          "bullets": [
-            "Form mode: server sends mode:'form' with a schema enum ['economy','business']; client renders a picker; user answers; response comes back as action:'accept', content:{cabin:'business'}",
-            "URL mode: server sends mode:'url' with a Stripe checkout link and an elicitationId; client must show the full URL and domain before opening it, since the LLM and client never see the card data",
-            "When the out-of-band step finishes, the server can push a notifications/elicitation/complete notification instead of making the client poll",
-            "If a tool is called before its required elicitation resolves, the spec defines a dedicated error: URLElicitationRequiredError, code -32042"
-          ],
-          "symbol": "link.circle.fill",
-          "table": null
-        },
-        {
-          "id": "e30a2c57-0cfb-4399-aa84-c73fc82799d7",
-          "kind": "comparison",
-          "title": "Form Mode vs. URL Mode",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells.fill",
-          "table": {
-            "headers": [
-              "",
-              "Form mode",
-              "URL mode"
-            ],
-            "rows": [
-              [
-                "Added in spec version",
-                "2025-06-18",
-                "2025-11-25 (may still change)"
-              ],
-              [
-                "Data visibility",
-                "Structured content IS exposed to the client/LLM",
-                "Only the URL is exposed; what happens at the link is opaque"
-              ],
-              [
-                "Allowed for passwords / API keys / payment creds",
-                "Prohibited by spec",
-                "Required to be used instead"
-              ],
-              [
-                "Schema shape",
-                "Flat object, primitives + enums only",
-                "No schema — just a url + elicitationId"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "05c974c7-78a9-45c1-8cb9-a275116b014f",
-          "kind": "problem",
-          "title": "Where It Breaks: Phishing, Fatigue, and Identity",
-          "body": "Elicitation is a trust boundary, not just a UX nicety — the spec spends as much text on misuse as on mechanics.",
-          "bullets": [
-            "URL mode is a built-in phishing vector: the spec requires clients to show the full URL and target domain and get explicit consent before opening it, and to never pre-fetch it",
-            "Servers must bind elicitation state to the authenticated user, not just a session ID, and verify the person completing a URL flow is the one who started it",
-            "Form mode's schema is deliberately restrictive — if you need nested data or file uploads, elicitation is the wrong tool; redesign the tool call instead",
-            "Every mid-task question is a round-trip the human must act on; overusing elicitation for parameters the model could reasonably infer just trains users to click 'accept' without reading"
-          ],
-          "symbol": "lock.shield.fill",
-          "table": null
-        },
-        {
-          "id": "4422d91d-5690-4db4-919c-3ae015f7365d",
-          "kind": "takeaways",
-          "title": "A Standard Way to Say 'Wait, I Need to Ask You First'",
-          "body": null,
-          "bullets": [
-            "Elicitation turns a silent guess-or-fail gap into a typed, capability-negotiated request/response pair",
-            "Use form mode for small, structured, non-sensitive answers; use url mode for anything that touches passwords, payment, or OAuth",
-            "accept / decline / cancel are all first-class outcomes — a server that only handles accept will break the first time a user hits Escape",
-            "The security burden sits mostly on the client (show the URL, bind to identity) and the server (never reuse MCP credentials for third-party services reached via URL mode)"
-          ],
-          "symbol": "lightbulb.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "e511372e-7a0b-49f6-8fa3-2d4fa17239e2",
-            "prompt": "What does MCP's elicitation feature let a server do that a plain tool call can't?",
-            "options": [
-              "Call another LLM to generate a sub-answer",
-              "Pause mid-task and ask the connected human a structured question through the client",
-              "Execute arbitrary shell commands on the client",
-              "Cache the result of a previous tool call"
-            ],
-            "correctIndex": 1,
-            "explanation": "Elicitation is specifically a server-to-human round trip mediated by the client — it's unrelated to sampling (server borrowing the client's model) or caching; it exists to fill in information the server doesn't have yet."
-          },
-          {
-            "id": "d0da56ee-89e3-431b-b114-b54fdd6d22c9",
-            "prompt": "Why can't a server use form mode to ask a user for their API key?",
-            "options": [
-              "Form mode has no way to represent text input",
-              "Form-mode content is exposed to the client and LLM in-band, so the spec requires sensitive data like credentials to go through URL mode instead",
-              "Form mode is deprecated as of the latest spec",
-              "API keys must always be hardcoded in the server"
-            ],
-            "correctIndex": 1,
-            "explanation": "Form mode's answers are visible to the client (and potentially the LLM), so the spec explicitly prohibits using it for passwords, API keys, access tokens, or payment credentials — those must go through URL mode, which keeps the actual sensitive exchange out-of-band."
-          },
-          {
-            "id": "d2b0f76d-38bc-497c-adb1-01eb349c3700",
-            "prompt": "What must a client do before opening a URL-mode elicitation link?",
-            "options": [
-              "Silently pre-fetch it to check it's safe",
-              "Let the LLM decide whether to open it automatically",
-              "Show the user the full URL and target domain and get explicit consent first",
-              "Nothing — URL mode requires no client-side checks"
-            ],
-            "correctIndex": 2,
-            "explanation": "Because URL mode is a built-in phishing surface, the spec requires the client to display the full URL and domain and obtain explicit user consent before opening it, and never to pre-fetch it or let the model open it silently."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "5b41e559-4729-40f0-8f07-d8faa036aa96",
-          "title": "MCP Specification — Elicitation (client feature)",
-          "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-11-25/client/elicitation.mdx"
-        }
-      ]
     }
   ]
 }
