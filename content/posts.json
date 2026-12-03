@@ -1,6 +1,204 @@
 {
   "posts": [
     {
+      "title": "Constrained Decoding: Making LLM Output Always Valid JSON",
+      "subtitle": "Stop retrying malformed tool calls — make invalid tokens impossible to generate.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "constrained-decoding",
+        "structured-output",
+        "json-mode",
+        "tool-calling",
+        "grammars",
+        "inference"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "curlybraces",
+      "summary": "Prompting a model to 'please output valid JSON' still fails sometimes — a stray comma, an unescaped quote, a missing brace. Constrained decoding fixes this at the sampling step itself: it masks out every token that would violate a grammar before the model ever picks one, so invalid output becomes structurally impossible rather than merely discouraged.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Why Ask Nicely When You Can Make It Impossible?",
+          "body": "Agent pipelines call tools with JSON arguments. One malformed brace breaks the parser downstream. Constrained decoding removes the failure mode instead of catching it after the fact.",
+          "bullets": [],
+          "symbol": "curlybraces",
+          "table": null,
+          "id": "103f52ae-c9d1-40af-805a-b4039a057a0e"
+        },
+        {
+          "kind": "problem",
+          "title": "Prompting Alone Has a Nonzero Failure Rate",
+          "body": "A system prompt that says 'respond only in JSON' is a request, not a constraint — the model still samples token-by-token from its full vocabulary.",
+          "bullets": [
+            "Long outputs compound risk: one bad token anywhere breaks the whole parse",
+            "Models trained mostly on prose can drift into explanatory text before or after the JSON block",
+            "Retry-on-parse-failure works but adds latency, cost, and an unbounded tail — rare failures still happen at scale",
+            "Fine-tuning for format compliance helps but never reaches 100%, and still costs a full extra training pass"
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null,
+          "id": "2e52e72f-48e5-46b0-9210-0b3c92c928a1"
+        },
+        {
+          "kind": "solution",
+          "title": "Mask Invalid Tokens Before Sampling",
+          "body": "A grammar (often JSON Schema or a context-free grammar) is compiled into a state machine. At each decoding step, the engine checks which tokens are valid continuations given the current state, then sets every other token's logit to -infinity before sampling.",
+          "bullets": [
+            "The model still chooses freely among whatever tokens remain legal — it isn't told what to say, only what it cannot say",
+            "Grammar state advances deterministically as each token is emitted, so checking stays cheap (a lookup, not a reparse)",
+            "Works with any sampling strategy (temperature, top-p) applied on top of the masked distribution",
+            "Implemented in inference engines and libraries: llama.cpp GBNF grammars, Outlines, Guidance, vLLM's structured-output backends, and native 'JSON mode'/'structured outputs' APIs from major model providers"
+          ],
+          "symbol": "lock.shield",
+          "table": null,
+          "id": "46409c4a-41cf-4782-964e-3bfdef8e9da5"
+        },
+        {
+          "kind": "architecture",
+          "title": "From Schema to Token Mask",
+          "body": "The pipeline runs once per generated token, not once per request.",
+          "bullets": [
+            "1) Compile a JSON Schema (or regex/CFG) into an automaton over the model's actual tokenizer vocabulary",
+            "2) At each step, intersect 'tokens valid from this automaton state' with the model's logits",
+            "3) Sample from the masked distribution, emit the token, advance the automaton state",
+            "4) Repeat until the automaton reaches an accept state — output is grammar-valid by construction"
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null,
+          "id": "4edc8662-f579-4173-a4c0-03ea8a341677"
+        },
+        {
+          "kind": "comparison",
+          "title": "Three Ways to Get Structured Output",
+          "body": "Each trades reliability against flexibility and setup cost.",
+          "bullets": [],
+          "table": {
+            "headers": [
+              "Approach",
+              "Guarantee",
+              "Cost"
+            ],
+            "rows": [
+              [
+                "Prompt + hope",
+                "None — occasional malformed output",
+                "Free, but retries at scale"
+              ],
+              [
+                "Parse + retry loop",
+                "Eventually, with enough attempts",
+                "Extra latency, unbounded tail"
+              ],
+              [
+                "Constrained decoding",
+                "Always valid per grammar, every time",
+                "Grammar compile step + small per-token overhead"
+              ]
+            ]
+          },
+          "symbol": "tablecells",
+          "id": "15bcc314-b02a-47a7-83ff-446798f0971d"
+        },
+        {
+          "kind": "example",
+          "title": "Worked Example: A Weather Tool Call",
+          "body": "A tool expects {\"city\": string, \"unit\": \"celsius\"|\"fahrenheit\"}. Unconstrained, the model might emit {\"city\": \"Paris\", \"unit\": \"Celsius\"} — wrong casing, parser rejects it.",
+          "bullets": [
+            "With a JSON Schema enum [\"celsius\",\"fahrenheit\"] compiled into the grammar, the tokens for 'Celsius' (capital C) are never in the valid set after unit\": \"",
+            "The decoder can only continue toward 'celsius' or 'fahrenheit' — there is no token path to an invalid enum value",
+            "Net effect: zero schema-violation errors from this tool for this field, independent of prompt wording"
+          ],
+          "symbol": "cloud.sun",
+          "table": null,
+          "id": "d3bba5f9-bbb7-4ca6-bbe7-7880bd2f5663"
+        },
+        {
+          "kind": "problem",
+          "title": "Where It Falls Short",
+          "body": "Constraining the FORM doesn't constrain the CONTENT — and the mechanism has real costs.",
+          "bullets": [
+            "A grammar-valid JSON object can still contain a hallucinated city name or wrong value — structure is guaranteed, correctness is not",
+            "Per-step mask computation adds latency; very large or deeply nested schemas can slow decoding noticeably on some backends",
+            "Overly rigid grammars can force the model into a locally valid but globally worse answer if the true best completion would have violated the schema",
+            "Tokenizer-grammar mismatches (a token spans a grammar boundary) are a real implementation hazard — battle-tested libraries handle this, homegrown ones often don't"
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null,
+          "id": "b32532d3-80fb-4961-9dd2-9860f9bf718b"
+        },
+        {
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": "Constrained decoding turns 'please follow the format' into 'cannot do otherwise' — a structural guarantee, not a behavioral habit.",
+          "bullets": [
+            "Use it whenever downstream code parses the output — tool calls, API arguments, database rows",
+            "It fixes FORM failures, not FACT failures — still validate and ground the content",
+            "Prefer a mature engine (vLLM, Outlines, native provider structured-output modes) over hand-rolled grammar compilation",
+            "Pairs naturally with tool-calling and agent pipelines: the schema you already define for a tool IS the grammar"
+          ],
+          "symbol": "checkmark.seal",
+          "table": null,
+          "id": "90aa7adb-9a1d-43a9-8524-b25fa53910f2"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What does constrained decoding actually change about the model's generation process?",
+            "options": [
+              "It fine-tunes the model's weights to prefer JSON",
+              "It masks out logits for tokens that would violate the grammar at each decoding step",
+              "It adds a second LLM call that rewrites the output into JSON afterward",
+              "It lowers the temperature to zero so the model always picks the most likely token"
+            ],
+            "correctIndex": 1,
+            "explanation": "Constrained decoding works at sampling time: it computes which tokens are valid continuations given the grammar's current state and sets the logits of every other token to -infinity before the model samples. No weights change and no post-hoc rewrite happens.",
+            "id": "e238aaac-0a37-492c-a94d-61409086a108"
+          },
+          {
+            "prompt": "A tool call comes back as perfectly valid JSON matching the schema, but the 'city' field contains a city that doesn't exist. What does this tell you?",
+            "options": [
+              "Constrained decoding failed — this shouldn't be possible",
+              "The grammar was compiled incorrectly",
+              "This is expected — constrained decoding guarantees structural validity, not factual correctness",
+              "The model needs a lower temperature setting"
+            ],
+            "correctIndex": 2,
+            "explanation": "Constrained decoding only restricts which tokens are grammatically legal next; it has no mechanism for checking whether the content is true. Hallucinated-but-well-formed output is a known limitation, not a bug in the technique.",
+            "id": "1a0c57f4-dc6a-4b16-89b1-d7eb0bcee209"
+          },
+          {
+            "prompt": "Why is checking grammar validity at each decoding step cheap rather than slow, despite running on every single token?",
+            "options": [
+              "Because the grammar is only checked once, at the very end of generation",
+              "Because the automaton advances deterministically and each step is a state lookup, not a full reparse of the output so far",
+              "Because only the first and last tokens of the output are checked",
+              "Because GPUs skip grammar checking entirely during inference"
+            ],
+            "correctIndex": 1,
+            "explanation": "The schema/grammar is precompiled into a finite-state automaton. Each emitted token just advances the automaton to its next state, so determining the valid-token set at the next step is a lookup against that state — not a reparse of everything generated so far.",
+            "id": "c6caf07f-46bb-4a11-82cc-703baf4c0307"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Outlines: Structured Text Generation",
+          "url": "https://github.com/dottxt-ai/outlines",
+          "id": "3bc59a03-8f0e-4636-af7d-4aab5a6bbaae"
+        },
+        {
+          "title": "llama.cpp: GBNF Grammar-Constrained Generation",
+          "url": "https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md",
+          "id": "3ece0ea6-7213-4cb6-afab-27a10d418ed5"
+        }
+      ],
+      "id": "a8d01a0e-38ca-499a-80c9-fe2958d8076f",
+      "publishedDate": "2026-12-03T00:46:20Z"
+    },
+    {
       "id": "d56cd4ac-8102-4990-bfac-8cc82c053285",
       "title": "Reranking: The Second Pass That Fixes Retrieval",
       "subtitle": "Vector search finds 50 candidates. Reranking picks the right 5.",
@@ -11028,205 +11226,6 @@
           "id": "2a99bb9f-560e-4397-b8fd-b3670f740c53",
           "title": "Donating Agent Skills to the Agentic AI Foundation — Anthropic",
           "url": "https://www.anthropic.com/news/donating-agent-skills-to-the-agentic-ai-foundation"
-        }
-      ],
-      "publishedDate": "2026-11-25T06:48:02Z"
-    },
-    {
-      "id": "d378b5a7-895a-4d35-9943-0d4bb8a747ba",
-      "title": "What 66 Interviews Reveal About Real AI Adoption",
-      "subtitle": "Anthropic sat down with 58 companies mid-rollout. The honest picture is messier than the hype.",
-      "category": "AI Innovations",
-      "difficulty": "Intermediate",
-      "postKind": "paper",
-      "tags": [
-        "ai-adoption",
-        "anthropic",
-        "future-of-work",
-        "enterprise-ai",
-        "case-study"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "building.2.fill",
-      "summary": "Anthropic's economics team interviewed 66 people across 58 companies mid-way through adopting AI and coded nearly 300 real use cases. The headline: most value comes from doing more, not firing people, and the companies that reorganize work around AI — instead of just automating or letting individuals freelance tools — get the most out of it.",
-      "slides": [
-        {
-          "id": "af4aa85b-0502-4655-a764-cc877c06dc62",
-          "kind": "cover",
-          "title": "Inside 58 companies actually using AI",
-          "body": "Anthropic's Economic Index team ran 66 face-to-face interviews across 58 US companies — all Anthropic enterprise customers, all mid-rollout — then coded nearly 300 specific AI use cases for value and organizational impact.",
-          "bullets": [
-            "Qualitative study, not a representative survey — self-reported value, not A/B-tested",
-            "Interviewees spanned executives, managers, and individual contributors",
-            "~300 'applications' (specific use case + specific company) were coded"
-          ],
-          "symbol": "building.2.fill",
-          "table": null
-        },
-        {
-          "id": "eb8e33b7-764a-4b80-826b-bcfac77c04ad",
-          "kind": "problem",
-          "title": "Most AI-transformation talk is still guesswork",
-          "body": "Executives and pundits argue about AI's effect on jobs and productivity largely from anecdotes or marketing claims. This report tried to ground that debate in what practitioners actually reported happening inside real companies.",
-          "bullets": [
-            "No representative sample — results skew toward companies already committed to Anthropic's tools",
-            "Value assessments are mostly self-reported, not measured against a control group",
-            "The authors explicitly call for quantitative follow-up research"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "2f2ed7b7-17b7-47ed-b32a-621dab1bd711",
-          "kind": "concept",
-          "title": "The value is mostly output, not layoffs",
-          "body": "Across the ~300 coded use cases, roughly half of the reported output gains came from simply doing existing work faster, and half from better quality or entirely new products and services.",
-          "bullets": [
-            "Only about 1 in 10 use cases delivered value directly to employees (lighter workload, more enjoyable work)",
-            "Of 100 software tools described in detail: 80% automated manual work, 20% replaced existing vendor software",
-            "Coding agents increasingly let non-technical staff build their own internal software"
-          ],
-          "symbol": "chart.line.uptrend.xyaxis",
-          "table": null
-        },
-        {
-          "id": "6ef8c55f-09d8-4b66-996a-6770d179dcbb",
-          "kind": "comparison",
-          "title": "What happened to headcount, in numbers",
-          "body": "Mass layoffs were rare. The bigger effect was on hiring plans and contractor spend, not existing full-time staff.",
-          "bullets": [
-            "Six AI-native startups estimated they'd need roughly 4x their current headcount without AI",
-            "Customer skepticism and regulation were rarely cited as adoption barriers — most friction was internal"
-          ],
-          "symbol": "person.3.fill",
-          "table": {
-            "headers": [
-              "Employment effect",
-              "How many of the 58 companies"
-            ],
-            "rows": [
-              [
-                "Directly eliminated a position because of AI",
-                "2"
-              ],
-              [
-                "Pushed out employees who refused to adopt AI",
-                "5"
-              ],
-              [
-                "Hired more because of AI (mostly implementation/IT)",
-                "10"
-              ],
-              [
-                "Reduced hiring plans (forgone hires)",
-                "~39 (two-thirds)"
-              ],
-              [
-                "Cut contracted or offshore workers",
-                "9"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "c65852d2-c60b-4914-9ab4-89d3eebc7904",
-          "kind": "concept",
-          "title": "Three ways companies actually adopt AI",
-          "body": "The report sorts adoption into three patterns, each with a different risk profile.",
-          "bullets": [
-            "Top-down automation: vendors automate whole workflows — fast, but breeds job insecurity, expert resistance, and brittle systems that go stale as models improve",
-            "Bottom-up experimentation: individual employees build their own tools — real local wins, but gains don't spread and maintenance cost piles up on one person",
-            "Reorganization: companies broaden roles, redeploy staff to bottlenecks (review, judgment, product decisions), and build shared data/tooling infrastructure"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "63d2a584-d078-4e26-866f-f20ff11365c4",
-          "kind": "example",
-          "title": "The 80-hour audit that became an afternoon",
-          "body": "A bottom-up example from the interviews: a non-technical employee built an internal tool that automated a 401(k) compliance audit previously taking about 80 hours of manual work per cycle.",
-          "bullets": [
-            "Classic bottom-up win: built by the person who felt the pain, not by IT or a vendor",
-            "The catch the report flags: who maintains that tool when the model updates or the employee leaves?",
-            "Without reorganization around it, gains like this stay local instead of spreading company-wide"
-          ],
-          "symbol": "checkmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "11d016b3-658e-494e-8197-660df75a20fb",
-          "kind": "problem",
-          "title": "The bottleneck isn't the model — it's review",
-          "body": "The report's biggest operational finding: once AI accelerates one part of a workflow, the parts that don't speed up (human review, sales, strategic decisions) become the new chokepoint.",
-          "bullets": [
-            "Reviewing AI output at volume overwhelms human attention",
-            "Uneven adoption across employees creates internal friction and conflict",
-            "Many companies simply lack the data and infrastructure to let AI-built software run safely"
-          ],
-          "symbol": "hourglass",
-          "table": null
-        },
-        {
-          "id": "bbd05d35-ed0c-4027-9774-7e57398388f2",
-          "kind": "takeaways",
-          "title": "Key takeaways",
-          "body": null,
-          "bullets": [
-            "Value from AI adoption came mostly from producing more, not cutting costs or headcount directly",
-            "Top-down automation and bottom-up tinkering both work short-term but carry real organizational risk",
-            "Reorganizing around AI — broadening roles, redeploying people to bottlenecks, sharing infrastructure — captured the most value in this sample",
-            "This is a qualitative snapshot of 58 companies already using Claude, not a universal law — treat the patterns as hypotheses, not guarantees"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "fe5467d7-5f93-4ce3-b57a-ccf90610513b",
-            "prompt": "According to the report, where did most of the reported value from AI adoption come from?",
-            "options": [
-              "Cutting costs through layoffs",
-              "Increased output — split roughly evenly between accelerating existing work and improving quality or creating new products",
-              "Reduced regulatory risk",
-              "Lower customer support costs specifically"
-            ],
-            "correctIndex": 1,
-            "explanation": "The report found value mainly came from doing more or better work, not from cost-cutting — about half the output gains were from speed, half from quality/new offerings."
-          },
-          {
-            "id": "cef531fa-6d53-4e02-8ee0-2b998c062ea2",
-            "prompt": "What tends to happen once one part of a workflow speeds up with AI, per the report's 'bottleneck' finding?",
-            "options": [
-              "The whole company automatically speeds up proportionally",
-              "Parts that didn't speed up — like human review, sales, or strategic decisions — become the new chokepoint",
-              "Regulation immediately slows the company back down",
-              "Customers become skeptical and adoption halts"
-            ],
-            "correctIndex": 1,
-            "explanation": "Uneven acceleration was a core bottleneck: when coding or drafting gets faster but review and judgment don't, those unsped-up steps become the limiting factor."
-          },
-          {
-            "id": "2f05e9cf-8fc7-4a1a-82de-5d5cdf12cf4e",
-            "prompt": "Which of the three adoption strategies did the report associate with the most value captured, and why?",
-            "options": [
-              "Top-down automation, because it's fastest to deploy",
-              "Bottom-up experimentation, because individual experts know their own pain points best",
-              "Reorganization — broadening roles, redeploying staff to bottlenecks, and building shared infrastructure — because it spreads gains instead of leaving them local or fragile",
-              "None of the three showed any measurable difference"
-            ],
-            "correctIndex": 2,
-            "explanation": "Reorganization let companies capture value broadly rather than leaving it stuck in brittle top-down automations or unmaintained bottom-up tools built by a single employee."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "92133092-22eb-4088-ae1c-00bcfd7ee7c9",
-          "title": "Working with AI — Anthropic Economic Index",
-          "url": "https://www.anthropic.com/research/working-with-ai"
         }
       ],
       "publishedDate": "2026-11-25T06:48:02Z"
