@@ -1,6 +1,358 @@
 {
   "posts": [
     {
+      "title": "Grouped-Query Attention: Fewer Heads, Almost Full Quality",
+      "subtitle": "The attention trick that let Llama 2/3 70B and Mistral ship with a fraction of multi-head attention's KV cache.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "attention",
+        "transformers",
+        "kv-cache",
+        "inference",
+        "llm-architecture"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "rectangle.3.group.fill",
+      "summary": "Grouped-Query Attention (GQA) shrinks the KV cache by having groups of query heads share a single Key/Value head, instead of every head keeping its own. It's why Llama 2/3 70B and Mistral 7B run with 4-8x less KV cache than full multi-head attention would need, at a small, well-measured quality cost.",
+      "body": null,
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "The KV cache, not FLOPs, is what runs out of room first",
+          "body": "Grouped-Query Attention is the fix every major open-weight model has shipped with since 2023.",
+          "bullets": [],
+          "symbol": "rectangle.3.group.fill",
+          "id": "5144ee51-7624-487f-904f-ce8c5f9393db"
+        },
+        {
+          "kind": "problem",
+          "title": "Multi-Head Attention makes every head pay its own memory tax",
+          "body": null,
+          "bullets": [
+            "Every attention head stores its own Key and Value vectors for every past token — that's the KV cache",
+            "Multi-Head Attention (MHA) gives each of H query heads its own K/V head, so cache size scales linearly with H",
+            "At long context and high concurrency, the KV cache — not the model weights — becomes the memory wall that caps batch size and context length"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "bfe975a1-5c02-47d0-b466-f3aa128de923"
+        },
+        {
+          "kind": "concept",
+          "title": "GQA's fix: share one K/V head across a group of query heads",
+          "body": null,
+          "bullets": [
+            "Split the H query heads into G groups; every head in a group shares a single K/V head instead of having its own",
+            "G = H recovers plain MHA exactly; G = 1 collapses to Multi-Query Attention (MQA), the most memory-aggressive extreme",
+            "Only the Key/Value projections (and the cache they produce) shrink — the query projections stay full-size, so representational capacity on the query side is untouched"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted",
+          "id": "69279724-6fb3-4d88-b08d-90b9c1510ef9"
+        },
+        {
+          "kind": "comparison",
+          "title": "Where real models land on the spectrum",
+          "body": null,
+          "bullets": [],
+          "table": {
+            "headers": [
+              "Scheme",
+              "KV heads",
+              "Cache vs. full MHA"
+            ],
+            "rows": [
+              [
+                "MHA",
+                "H (e.g. 64)",
+                "1x (baseline)"
+              ],
+              [
+                "GQA — Llama 2/3 70B",
+                "8 (grouped from 64)",
+                "8x smaller"
+              ],
+              [
+                "GQA — Mistral 7B / Llama 3 8B",
+                "8 (grouped from 32)",
+                "4x smaller"
+              ],
+              [
+                "MQA",
+                "1",
+                "Hx smaller, largest quality hit"
+              ]
+            ]
+          },
+          "symbol": "chart.bar.doc.horizontal.fill",
+          "id": "882cfd70-9ac8-47d3-a22c-326eaf82e3bc"
+        },
+        {
+          "kind": "example",
+          "title": "Sizing the KV cache for a 70B-class model at 8K context",
+          "body": "80 layers, 64 query heads, head_dim 128, fp16, batch size 1 — the formula is 2 × layers × KV_heads × head_dim × seq_len × bytes.",
+          "bullets": [
+            "A hypothetical full-MHA version (64 KV heads) needs about 21.5 GB of KV cache for one sequence",
+            "The actual GQA config these models ship with (8 KV heads) needs about 2.7 GB — an 8x reduction, matching the KV-head ratio exactly",
+            "That's the difference between fitting one long-context request per GPU and fitting eight"
+          ],
+          "symbol": "function",
+          "id": "68e94980-6359-4690-9231-3fa4c36fdc2e"
+        },
+        {
+          "kind": "architecture",
+          "title": "GQA isn't free, and it needs the right training recipe",
+          "body": null,
+          "bullets": [
+            "Quality degrades as G shrinks: going from MHA down to 8 groups costs little; collapsing all the way to MQA (G=1) costs noticeably more on knowledge-heavy benchmarks",
+            "You can't just slice a pretrained MHA checkpoint's heads into groups and expect good results — the GQA paper's recipe mean-pools each group's original K/V projections into one, then fine-tunes on a small slice of the original pretraining compute to recover quality",
+            "When not to bother: small models or short-context workloads where KV cache was never the bottleneck — GQA trades away a small quality margin for a memory win you may not need",
+            "Multi-Head Latent Attention (used by DeepSeek-V2/V3) attacks the same problem differently — compressing K/V into a shared low-rank latent instead of grouping heads — and reports better quality-per-byte than GQA at comparable cache size"
+          ],
+          "symbol": "wrench.and.screwdriver.fill",
+          "id": "60ff3d56-cf89-4998-8bf8-54a535905216"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The pattern to remember",
+          "body": null,
+          "bullets": [
+            "GQA is a dial, not a binary choice: pick G based on how much KV cache memory you can spend versus how much quality you need to keep",
+            "Every major open-weight model since Llama 2 70B (2023) ships GQA by default — it's the standard, not an experimental trick",
+            "Choosing today: GQA is the safe, well-understood default; MLA is the newer, more aggressive option worth benchmarking when cache size is your hard constraint"
+          ],
+          "symbol": "flag.checkered",
+          "id": "db6fed94-bc39-4641-9c3d-fc451a219d9c"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "In Grouped-Query Attention, what exactly gets shared across a group of query heads?",
+            "options": [
+              "The output projection",
+              "A single Key/Value head",
+              "The positional embeddings",
+              "The entire attention layer"
+            ],
+            "correctIndex": 1,
+            "explanation": "GQA groups query heads and has each group share one K/V head — only the K/V projections (and the cache they produce) shrink; the query projections stay full-size.",
+            "id": "f7829a3e-1c89-4d44-9e36-8af418fcd6fd"
+          },
+          {
+            "prompt": "What happens when the number of groups G equals 1?",
+            "options": [
+              "It becomes plain Multi-Head Attention",
+              "It becomes Multi-Query Attention (MQA), the most memory-aggressive case",
+              "The model stops using attention entirely",
+              "It doubles the KV cache"
+            ],
+            "correctIndex": 1,
+            "explanation": "G=1 means every query head shares the same single K/V head — that's MQA, GQA's extreme endpoint. G=H (one group per head) instead recovers ordinary MHA.",
+            "id": "2b5d8013-7164-4152-81e1-ac1f067037b7"
+          },
+          {
+            "prompt": "Why can't you just split a pretrained MHA model's heads into groups and run it as GQA without further training?",
+            "options": [
+              "You can — no retraining is needed",
+              "The grouped K/V heads need to be initialized (e.g. by mean-pooling) and the model fine-tuned to adapt, or quality drops sharply",
+              "GQA only works on models trained from scratch",
+              "It requires a different tokenizer"
+            ],
+            "correctIndex": 1,
+            "explanation": "The GQA uptraining recipe mean-pools each group's original K/V heads into one, then fine-tunes on a small fraction of the original pretraining compute to recover quality — skipping that step hurts accuracy.",
+            "id": "8510a3b7-dff2-45b6-a2b0-c1ee9749d221"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints (Ainslie et al.)",
+          "url": "https://arxiv.org/abs/2305.13245",
+          "id": "82e8c7e6-d3e1-462b-be3a-a04f1eede3e3"
+        }
+      ],
+      "id": "f825dab9-7398-4c74-a2a2-67aad2cd6195",
+      "publishedDate": "2026-12-03T18:42:00Z",
+      "heroImageURL": null
+    },
+    {
+      "title": "vLLM 0.34: The KV Cache Finally Sizes Itself",
+      "subtitle": "No more guessing gpu_memory_utilization — vLLM now measures what's actually free after warmup.",
+      "category": "AI Innovations",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "vllm",
+        "inference",
+        "kv-cache",
+        "llm-serving",
+        "open-source"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "memorychip.fill",
+      "summary": "vLLM v0.34.0 makes KV cache sizing automatic — computed from GPU memory actually free after warmup instead of a hand-tuned gpu_memory_utilization flag — while retiring the old Model Runner entirely. On MiniMax-M3 on an H200, that alone grew usable context capacity from about 433K to 672K tokens, but it ships with real breaking changes operators need to read before upgrading.",
+      "body": null,
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "vLLM v0.34.0: a 1,061-commit release that stops operators guessing at memory",
+          "body": "412 contributors, 120 of them new, shipped the release that makes KV cache sizing automatic.",
+          "bullets": [],
+          "symbol": "memorychip.fill",
+          "id": "f9129e99-0fe6-4cba-be72-161004dfca5d"
+        },
+        {
+          "kind": "problem",
+          "title": "Inference servers used to make you guess at memory",
+          "body": null,
+          "bullets": [
+            "`gpu_memory_utilization` forced every deployment to pick a GPU memory fraction by trial and error",
+            "Guess too high and you OOM under load; guess too low and you leave GBs of KV cache capacity unused",
+            "Unused cache isn't a rounding error — it directly caps max context length and concurrent request count"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "17a2fded-87ba-4213-9d7f-b7f662816ff3"
+        },
+        {
+          "kind": "solution",
+          "title": "Now vLLM measures free memory after warmup instead of asking you to guess",
+          "body": null,
+          "bullets": [
+            "'Extensible KV cache' is on by default: cache size is computed from GPU memory actually free post-warmup, not a pre-set fraction",
+            "Model Runner V2 becomes the only GPU runner — Model Runner V1 is deleted from the codebase",
+            "Suffix-decoding speculative decoding moves to the new runner, with CUDA graphs for draft models and a plugin API for custom speculators",
+            "The Rust-based frontend adds a stateless Responses API and support for `n > 1` sampling"
+          ],
+          "symbol": "gearshape.2.fill",
+          "id": "fb339084-16eb-4718-8797-19ad8d7b82b2"
+        },
+        {
+          "kind": "comparison",
+          "title": "The numbers behind the release",
+          "body": null,
+          "bullets": [],
+          "table": {
+            "headers": [
+              "Workload",
+              "Before → After"
+            ],
+            "rows": [
+              [
+                "MiniMax-M3 KV cache capacity on H200",
+                "~433K → ~672K tokens"
+              ],
+              [
+                "GLM-5.3-Flash output throughput vs. DEP4",
+                "1.6x higher"
+              ],
+              [
+                "GLM-5.3 time-to-first-token, 32K–128K prompts",
+                "1.24x–1.40x faster"
+              ],
+              [
+                "Qwen3.5 decode inter-token latency",
+                "3.0%–8.8% lower"
+              ],
+              [
+                "Step5 NVFP4 MoE decode, 4×GB200",
+                "up to 1.95x faster"
+              ]
+            ]
+          },
+          "symbol": "chart.bar.fill",
+          "id": "0e34db16-b68a-48f5-8783-f5fef49942af"
+        },
+        {
+          "kind": "example",
+          "title": "What the upgrade looks like for a team running MiniMax-M3",
+          "body": "80 layers of guesswork, replaced by one less flag to tune.",
+          "bullets": [
+            "Before: ops manually set gpu_memory_utilization=0.85, leaving headroom 'just in case' — cache capped near 433K tokens on an H200",
+            "After: upgrade to v0.34, drop the manual flag, and the cache auto-sizes from what's actually free post-warmup — same hardware now serves ~672K tokens of context",
+            "That's roughly 1.55x more context capacity per GPU with zero hardware change and one fewer tuning knob to get wrong"
+          ],
+          "symbol": "arrow.up.right.circle.fill",
+          "id": "61f8eeca-321e-4c88-b5bd-356b79225ed7"
+        },
+        {
+          "kind": "architecture",
+          "title": "The fine print: what gets slower and what breaks",
+          "body": null,
+          "bullets": [
+            "Tradeoff: some models see higher per-token decode latency at high concurrency, because the larger cache changes memory access patterns — benchmark your workload before assuming a pure win",
+            "Breaking: the default `--block-size` flips from 16 to 64; pass `--block-size 16` explicitly to keep old behavior",
+            "Breaking: setting `VLLM_USE_V2_MODEL_RUNNER` to anything but 1 now fails at startup — there is no V1 fallback anymore",
+            "Dropped: ROCm 7.2 images/wheels (ROCm 10.0 is now the floor), QuTLASS/fp_quant checkpoints, Marlin W4A8 paths, and Keye-VL model support"
+          ],
+          "symbol": "wrench.and.screwdriver.fill",
+          "id": "6491f08c-11b8-4b95-80a2-9a40a1fd3948"
+        },
+        {
+          "kind": "takeaways",
+          "title": "Why this release matters beyond vLLM",
+          "body": null,
+          "bullets": [
+            "Auto-sizing the KV cache from real free memory is the same instinct as PagedAttention, applied one level up: stop asking operators to pre-guess a resource the runtime can measure directly",
+            "1,061 commits from 412 contributors (120 new) — vLLM is now a de facto standard serving layer, not a research prototype",
+            "If you run vLLM in production, read the breaking-changes list before upgrading, especially the block-size default and the ROCm version floor"
+          ],
+          "symbol": "flag.checkered",
+          "id": "abcbef02-5885-4035-b0ed-8a6f9027c3ac"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What changed about KV cache sizing in vLLM v0.34.0?",
+            "options": [
+              "It's now fixed at 16 tokens per block, always",
+              "It's computed from GPU memory actually free after warmup, instead of a manual gpu_memory_utilization guess",
+              "It was removed entirely in favor of CPU offloading",
+              "It now requires manually specifying the cache size in GB"
+            ],
+            "correctIndex": 1,
+            "explanation": "'Extensible KV cache' measures real free GPU memory post-warmup and sizes the cache from that, replacing the old trial-and-error gpu_memory_utilization flag.",
+            "id": "de460e84-cedd-48fb-8e24-9de1f7fbcdc8"
+          },
+          {
+            "prompt": "Roughly how much did usable KV cache capacity grow for MiniMax-M3 on an H200 after upgrading?",
+            "options": [
+              "No change",
+              "About 10% more",
+              "About 433K to 672K tokens — roughly 1.55x",
+              "It doubled to exactly 1M tokens"
+            ],
+            "correctIndex": 2,
+            "explanation": "The release notes report MiniMax-M3 on H200 going from about 433K to 672K tokens of KV cache capacity, purely from better memory accounting — no hardware change.",
+            "id": "0ba99e0a-62e0-44c0-bc79-ff2deddf41c8"
+          },
+          {
+            "prompt": "What's one tradeoff the release notes call out alongside the larger auto-sized cache?",
+            "options": [
+              "It requires a new GPU architecture",
+              "Some models see higher per-token decode latency at high concurrency",
+              "It disables speculative decoding entirely",
+              "It only works with the Rust frontend"
+            ],
+            "correctIndex": 1,
+            "explanation": "A bigger cache changes memory access patterns, and some models pay for that with higher per-token decode latency under heavy concurrency — it's not a free lunch for every workload.",
+            "id": "a10a12a3-3ef9-4196-88b5-7d0ce24fcaba"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "vLLM v0.34.0 Release Notes",
+          "url": "https://github.com/vllm-project/vllm/releases/tag/v0.34.0",
+          "id": "6cc3496d-0f8b-4d6f-a41c-33bb53941d6d"
+        }
+      ],
+      "id": "f798d262-5b76-4687-935a-9e3412710855",
+      "publishedDate": "2026-12-03T18:40:00Z",
+      "heroImageURL": null
+    },
+    {
       "id": "d904971a-af67-43da-82a0-6543283bfdd7",
       "title": "Strategist: A Meta-Agent That Reuses What It Learns",
       "subtitle": "One meta-agent builds a library of reasoning strategies that later tasks can borrow.",
@@ -10821,394 +11173,6 @@
       ],
       "id": "677ecc56-09e4-4a5b-b169-4c0bf580075b",
       "publishedDate": "2026-11-26T12:50:15Z"
-    },
-    {
-      "title": "Mixture of Experts: Scaling Params Without Scaling Compute",
-      "subtitle": "Sparse routing lets a model hold huge capacity while touching only a sliver of it per token",
-      "category": "LLMs",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "mixture-of-experts",
-        "sparse-models",
-        "llm-architecture",
-        "routing",
-        "inference",
-        "scaling"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "arrow.triangle.branch",
-      "summary": "Mixture of Experts replaces a transformer's single feed-forward block with many smaller expert FFNs plus a learned router that activates only a few per token. That decouples total parameter count from per-token compute, letting models like DeepSeek-V3 hold 671B parameters while spending only ~37B worth of compute on any given token — at the cost of needing every expert resident in memory and a load-balancing problem that doesn't exist in dense models.",
-      "slides": [
-        {
-          "id": "84412d48-714a-4b9d-a1df-877588414aed",
-          "kind": "cover",
-          "title": "One Model, Many Specialists",
-          "body": null,
-          "bullets": [
-            "Dense transformers run every parameter on every token — a 70B model does 70B-parameters worth of math per token, always, easy tokens included",
-            "Mixture of Experts (MoE) swaps the feed-forward block for dozens of smaller 'expert' feed-forwards plus a router that picks only a few per token",
-            "DeepSeek-V3 holds 671B total parameters but activates only about 37B per token — most of the model sits idle for any single piece of text"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "21a5856c-a5fa-4cef-a0d8-515fe86d4237",
-          "kind": "problem",
-          "title": "Dense Scaling Ties Compute to Capacity",
-          "body": null,
-          "bullets": [
-            "In a standard transformer, FLOPs per token are tied directly to total parameter count — want a smarter model, you pay for it on every token, including trivial ones",
-            "Pretraining compute and serving cost both scale with that same number, so growing capacity and keeping inference cheap pull in opposite directions",
-            "But not every token needs the full network: punctuation, common words, and easy continuations don't need the same depth of computation as a hard reasoning step"
-          ],
-          "symbol": "chart.line.uptrend.xyaxis",
-          "table": null
-        },
-        {
-          "id": "3602be76-4d41-4154-bd39-c5317be26274",
-          "kind": "solution",
-          "title": "Route Each Token to a Handful of Experts",
-          "body": null,
-          "bullets": [
-            "Replace one big feed-forward network per layer with N smaller expert feed-forwards (commonly 8 to 256), each the same shape as a normal FFN",
-            "A tiny router — one linear layer plus a softmax over experts — scores every token, and only the top-k highest-scoring experts (commonly top-1 or top-2) actually run",
-            "The chosen experts' outputs are combined using the router's own scores as weights, so routing is differentiable and trained end-to-end rather than a hard switch"
-          ],
-          "symbol": "slider.horizontal.3",
-          "table": null
-        },
-        {
-          "id": "e4336d2d-e3b6-49c6-8fd9-b40c2a466c13",
-          "kind": "architecture",
-          "title": "Why Routing Needs a Balancing Act",
-          "body": null,
-          "bullets": [
-            "Without correction, the router tends to collapse: a few experts get most of the traffic and keep improving, while the rest barely train — a rich-get-richer dynamic",
-            "The classic fix is an auxiliary load-balancing loss that penalizes uneven expert usage across a batch, nudging the router to spread tokens roughly evenly",
-            "DeepSeek-V3 instead uses an auxiliary-loss-free scheme: a per-expert bias term added only to the routing decision (not the training loss), adjusted up or down after each batch based on how overloaded or underused that expert was",
-            "Some designs also add always-on 'shared experts' that process every token alongside the routed ones, so common patterns don't need to be re-learned redundantly by every specialist"
-          ],
-          "symbol": "scalemass.fill",
-          "table": null
-        },
-        {
-          "id": "9ba1afa3-140b-4049-8f81-08d3ea7629a1",
-          "kind": "comparison",
-          "title": "Total Parameters vs. What Actually Runs",
-          "body": "Figures are from each model's public technical report; 'active params' is the portion actually computed per token, not counting always-on layers like attention.",
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Model",
-              "Total params",
-              "Active params/token",
-              "Routing"
-            ],
-            "rows": [
-              [
-                "Switch Transformer (Switch-C)",
-                "~1.6T",
-                "a single expert's worth",
-                "Top-1 of 2048 experts"
-              ],
-              [
-                "Mixtral 8x7B",
-                "~47B",
-                "~13B",
-                "Top-2 of 8 experts per layer"
-              ],
-              [
-                "DeepSeek-V3",
-                "671B",
-                "~37B",
-                "Learned subset of 256 routed experts + 1 shared expert"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "feedd3ba-ff5f-43eb-a0f1-ec70a08b64c3",
-          "kind": "example",
-          "title": "Tracing a Single Token Through an MoE Layer",
-          "body": null,
-          "bullets": [
-            "A token's hidden vector reaches an MoE layer with 8 experts; the router computes 8 scores and keeps only the top 2 — say expert #3 (weight 0.61) and expert #6 (weight 0.29), zeroing the rest",
-            "Only experts #3 and #6 run their feed-forward math on this token; the other 6 experts do zero work for it, even though their weights are sitting in accelerator memory the whole time",
-            "The two outputs are blended as a weighted sum using the renormalized router weights, and that becomes the layer's output for this one token — the very next token in the same sequence can route to a completely different pair of experts",
-            "Routing analyses of models like Mixtral have found experts often specialize by surface pattern — certain experts handling punctuation- or whitespace-heavy tokens — more than by clean topic boundaries; specialization is real but not always the intuitive kind"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "1fc6bb68-39bb-46e2-8311-5575462691b6",
-          "kind": "problem",
-          "title": "The Catch: Sparse Compute, Dense Memory",
-          "body": null,
-          "bullets": [
-            "Every expert's weights must sit in accelerator memory even though only a couple run per token — Mixtral needs roughly the memory footprint of a 47B dense model despite only ~13B active compute",
-            "Load balancing is a real tuning headache: too weak and routing collapses onto a few favorite experts; too strong and it hurts quality by forcing unnatural token-to-expert assignments",
-            "Distributed training and serving typically split experts across devices ('expert parallelism'), adding all-to-all communication overhead whenever tokens route to an expert living on another GPU",
-            "Skip MoE when: the dense equivalent already fits comfortably in memory, you're serving on a single GPU where the memory overhead can't be amortized across enough traffic, or your team lacks the infrastructure for expert-parallel training and serving"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "3809673e-ad32-40a5-85c8-469517680be3",
-          "kind": "takeaways",
-          "title": "The Core Idea to Remember",
-          "body": null,
-          "bullets": [
-            "MoE decouples total parameter count from per-token compute: a model can hold huge capacity while only a small, learned slice fires for any given token",
-            "The router and its load-balancing mechanism — not the expert layers themselves — is where the real engineering difficulty lives",
-            "Memory, not compute, becomes the new bottleneck: every expert must stay resident even when idle",
-            "MoE is now the default architecture for the largest open-weight frontier models (Mixtral, DeepSeek-V3, and others), because it's the most practical way to keep adding capacity without a proportional rise in inference cost"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "db4c2b6b-f3c1-4506-be65-7ff20da71759",
-            "prompt": "What does adding a Mixture-of-Experts layer actually change compared to a dense feed-forward layer?",
-            "options": [
-              "It replaces one FFN with several smaller FFNs plus a router that activates only a few per token",
-              "It makes every parameter run on every token, just spread across more layers",
-              "It removes the feed-forward network entirely and relies only on attention",
-              "It compresses all the experts into a single shared matrix"
-            ],
-            "correctIndex": 0,
-            "explanation": "MoE's whole point is sparse activation: instead of one dense FFN doing all the work, N expert FFNs sit side by side and a learned router sends each token to only a few of them, so most of the model's parameters are idle for any given token."
-          },
-          {
-            "id": "93436a67-58b4-4f94-8faa-3186c3500908",
-            "prompt": "Mixtral 8x7B has about 47B total parameters. Roughly how many are actually used to process a single token?",
-            "options": [
-              "All 47B, since routing only affects training",
-              "About 13B, since the router picks the top-2 of 8 experts per layer",
-              "About 7B, exactly one expert's worth",
-              "About 24B, roughly half the model"
-            ],
-            "correctIndex": 1,
-            "explanation": "Mixtral routes each token to 2 of its 8 experts per layer (top-2 routing), so only a fraction of the total 47B parameters actually computes on any given token — roughly 13B active — which is why it runs like a much smaller dense model despite its larger total size."
-          },
-          {
-            "id": "b2f0f38d-579e-4e40-bb41-d0c0f415b5ef",
-            "prompt": "What's the main memory-related tradeoff that comes with Mixture-of-Experts models?",
-            "options": [
-              "They use less memory than a dense model of the same active-compute size, since unused experts are swapped to disk automatically",
-              "All experts' weights must stay resident in accelerator memory even though only a few run per token, so memory footprint tracks total parameters, not active compute",
-              "MoE models don't require a KV cache at all",
-              "Memory usage is identical across MoE models regardless of expert count"
-            ],
-            "correctIndex": 1,
-            "explanation": "Because any token could be routed to any expert, every expert's weights need to be loaded and ready — so despite sparse compute per token, MoE models have a memory footprint closer to their dense-equivalent size, which is why Mixtral needs roughly as much memory as a 47B dense model despite only ~13B active parameters doing work per token."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "eba0ce4e-dc3a-4b4c-9405-c3b995cc48ec",
-          "title": "Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer (Shazeer et al., 2017)",
-          "url": "https://arxiv.org/abs/1701.06538"
-        },
-        {
-          "id": "7dba0216-8ea1-4036-bba8-5e96109030be",
-          "title": "Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity (Fedus et al., 2021)",
-          "url": "https://arxiv.org/abs/2101.03961"
-        }
-      ],
-      "id": "cc04c947-316e-4bc3-8cf6-c7325aa705b4",
-      "publishedDate": "2026-11-26T06:46:13Z"
-    },
-    {
-      "id": "eb9daa04-e932-4e66-8f4f-e6950942d63a",
-      "title": "Claude Haiku 5.5: A Small Model That Scores Like a Big One",
-      "subtitle": "Anthropic's cheapest, fastest small model yet closes most of the gap to frontier models",
-      "category": "AI News",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "claude",
-        "haiku",
-        "model release",
-        "llm pricing",
-        "subagents"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "bolt.fill",
-      "publishedDate": "2026-11-26T00:47:30Z",
-      "summary": "Anthropic's Claude Haiku 5.5 is built for high-volume, cost-sensitive work — summaries, classification, subagent calls — and it closes most of the quality gap to much pricier models while costing roughly 75% less on average to run than its predecessor. It's also the first Haiku-class model with an adjustable effort setting and computer-use support.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "Anthropic's Smallest Model Just Stopped Being the Compromise Pick",
-          "body": "Released October 7, 2026, Claude Haiku 5.5 is what Anthropic calls \"the cheapest, fastest, and most capable small model we've ever released\" — and the benchmark gap to its bigger siblings has shrunk a lot.",
-          "bullets": [],
-          "symbol": "bolt.fill",
-          "id": "95fdce3f-dd9c-4192-861a-256638f92527"
-        },
-        {
-          "kind": "problem",
-          "title": "High-Volume AI Work Doesn't Need a Frontier Model — It Needs a Cheap, Fast One",
-          "body": null,
-          "bullets": [
-            "Summarizing threads, classifying tickets, compacting context, running subagent calls — these happen thousands of times a day, not once.",
-            "Running all of that through a flagship model like Opus or Sonnet 5.5 is wasteful: you're paying frontier prices for tasks that don't need frontier reasoning.",
-            "But historically, cheap small models meant a steep quality cliff — fast and cheap, or capable, rarely both.",
-            "Anthropic's bet with Haiku 5.5: narrow that cliff enough that small models become the default, not the fallback."
-          ],
-          "symbol": "character.cursor.ibeam",
-          "id": "be9cff58-fe44-4373-8884-4c933605ac19"
-        },
-        {
-          "kind": "solution",
-          "title": "What's Actually New: Effort Control, Subagent Fit, Computer Use",
-          "body": null,
-          "bullets": [
-            "First Haiku-class model with an adjustable effort setting (Low, Med, High, Xhigh, Max) — trade latency for reasoning depth per request instead of switching models.",
-            "Designed to run as a subagent alongside Opus 5.5 and Sonnet 5.5 on coding work — the bigger model delegates routine subtasks down to Haiku.",
-            "Adds computer-use and browser-use support (beta in the Python and TypeScript SDKs) — a capability previously reserved for larger models.",
-            "Uses an updated tokenizer, which means it burns slightly more tokens per task than Haiku 4.5 did — a real tradeoff tucked inside the upgrade."
-          ],
-          "symbol": "puzzlepiece.extension.fill",
-          "id": "514ebf0a-01a7-4713-a9d0-75b0ca429cf1"
-        },
-        {
-          "kind": "comparison",
-          "title": "The Benchmark Gap to Frontier Models Shrank Hard",
-          "body": "Anthropic's own published numbers show Haiku 5.5 roughly doubling Haiku 4.5's scores and closing a lot of distance to Sonnet 5.5 — at a fraction of the price.",
-          "bullets": [],
-          "symbol": "chart.bar.xaxis",
-          "table": {
-            "headers": [
-              "Benchmark",
-              "Haiku 4.5",
-              "Haiku 5.5",
-              "Sonnet 5.5"
-            ],
-            "rows": [
-              [
-                "OSWorld 2.1 (offline)",
-                "15.7%",
-                "72.4%",
-                "83.9%"
-              ],
-              [
-                "Terminal-Bench 4.0",
-                "0.0%",
-                "39.2%",
-                "70.6%"
-              ],
-              [
-                "Humanity's Last Exam (no tools)",
-                "10.2%",
-                "45.9%",
-                "56.9%"
-              ],
-              [
-                "GDPval-AA v2.1 (Elo)",
-                "735",
-                "1620",
-                "1840"
-              ]
-            ]
-          },
-          "id": "87fef885-edb0-4a37-b04a-08949881e5a0"
-        },
-        {
-          "kind": "example",
-          "title": "Early Customers Are Already Swapping It In",
-          "body": null,
-          "bullets": [
-            "Asana reports over 30% lower latency on task completions and up to 2.5x faster inference per agent turn after switching to Haiku 5.5.",
-            "HubSpot hit 92.8% average across three runs of its CRM benchmark suite — the best score it had seen on that suite from any model.",
-            "AlphaSense scored 0.84 vs. 0.76 for Haiku 4.5 across 400 real queries — a meaningful jump for a model swap alone.",
-            "Cognition's Devin Fusion scored 66.2 on FrontierCode using Haiku 5.5 as its \"sidekick\" model for routine subtasks."
-          ],
-          "symbol": "building.2.fill",
-          "id": "6df73bf1-52d6-45ee-bf63-a235533b23c7"
-        },
-        {
-          "kind": "architecture",
-          "title": "The Catch: Tiered Pricing and Tighter Safety Rails",
-          "body": null,
-          "bullets": [
-            "Pricing is tiered by prompt length: $0.10/$0.50 per million input/output tokens up to 100k tokens, rising to $0.50/$2.50 beyond that — the 'about 75% cheaper' headline is an average, not a flat rate.",
-            "Anthropic states the saving is closer to 90% for requests under 100k tokens but only about 50% above that threshold — read the footnotes before you budget off the headline number.",
-            "Cybersecurity safeguards are stricter than Haiku 4.5's (though looser than Sonnet 5.5's) and still block penetration-testing-style requests outright.",
-            "The updated tokenizer means token-based cost comparisons against Haiku 4.5 aren't quite apples-to-apples — the same prompt now costs slightly more tokens before the per-token price even applies."
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "id": "d9552e6a-24f4-4832-998b-13a78a894a4d"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": null,
-          "bullets": [
-            "Claude Haiku 5.5 (Oct 7, 2026) roughly doubles Haiku 4.5's scores on tasks like OSWorld and Terminal-Bench while costing ~75% less on average to run.",
-            "It's the first Haiku-class model with an adjustable effort setting and the first to support computer use/browser use.",
-            "Real deployments (Asana, HubSpot, AlphaSense, Cognition) are already using it as a cheap subagent under bigger orchestrator models, not a standalone replacement.",
-            "Check the fine print on pricing tiers and the new tokenizer before assuming the 75% savings figure applies to your exact workload."
-          ],
-          "symbol": "checklist",
-          "id": "6f7447cb-e481-4b32-8d15-caf585162aeb"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "What is genuinely new about Claude Haiku 5.5 compared to every prior Haiku model?",
-            "options": [
-              "It is the first Haiku-class model with an adjustable effort setting and computer-use support",
-              "It is the first Claude model to support any form of tool use",
-              "It is the first Claude model priced below Sonnet",
-              "It removes the context window limit entirely"
-            ],
-            "correctIndex": 0,
-            "explanation": "Anthropic specifically calls out the adjustable effort setting (Low through Max) and computer-use/browser-use support as firsts for the Haiku line — tool use and relative pricing weren't new to this release.",
-            "id": "24c2521a-da31-4325-ba2e-ec470751bbfb"
-          },
-          {
-            "prompt": "Why is the '~75% cheaper than Haiku 4.5' headline not a flat number you can apply to any request?",
-            "options": [
-              "Because pricing is tiered — Anthropic's own footnote says it's closer to 90% cheaper under 100k tokens but only ~50% cheaper above that threshold",
-              "Because the 75% figure only applies to output tokens, never input tokens",
-              "Because Haiku 5.5 is actually more expensive for all requests under 50k tokens",
-              "Because the discount only applies to customers on the Enterprise plan"
-            ],
-            "correctIndex": 0,
-            "explanation": "The ~75% figure is an average across request sizes; Anthropic's footnote breaks it into ~90% savings under 100k tokens and ~50% above it, so the real saving on a specific workload depends on prompt length.",
-            "id": "f1761e4b-9d51-4538-acfb-f16d9c81f9c1"
-          },
-          {
-            "prompt": "How are customers like Cognition and Asana actually deploying Haiku 5.5, based on the announcement?",
-            "options": [
-              "As a cheap subagent handling routine subtasks underneath a larger orchestrator model",
-              "As a full replacement for Opus 5.5 on their hardest reasoning tasks",
-              "Only for image generation workloads",
-              "As a replacement for their vector databases"
-            ],
-            "correctIndex": 0,
-            "explanation": "Cognition uses Haiku 5.5 as a 'sidekick' model for routine subtasks inside Devin Fusion, and Haiku 5.5 is explicitly designed to run as a subagent alongside Opus 5.5 and Sonnet 5.5 — the pattern is delegation, not full replacement.",
-            "id": "ada02a68-04f4-40d5-a09a-0c1d849cb935"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Introducing Claude Haiku 5.5",
-          "url": "https://www.anthropic.com/news/claude-haiku-5-5",
-          "id": "2e9ee626-e231-40a1-a788-345f215690db"
-        }
-      ]
     }
   ]
 }
