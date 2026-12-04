@@ -1,6 +1,406 @@
 {
   "posts": [
     {
+      "title": "MCP Elicitation: When a Server Needs to Ask You Something",
+      "subtitle": "The primitive that lets a tool pause mid-task and request exactly the missing input, with a schema.",
+      "category": "MCP",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "mcp",
+        "model-context-protocol",
+        "agents",
+        "human-in-the-loop",
+        "tool-use"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "person.fill.questionmark",
+      "summary": "Elicitation is the MCP primitive that lets a server pause a tool call and ask the client's user for a specific piece of missing information, validated against a flat JSON schema, instead of guessing or failing outright. It only works if a human is in the loop to answer, and the schema is deliberately restricted to simple fields so any client can render a form without custom UI code.",
+      "slides": [
+        {
+          "id": "32830d09-661b-4d89-ad74-04dc4b774cdb",
+          "kind": "cover",
+          "title": "A Server That Can Pause and Ask",
+          "body": "Most MCP interactions are one-shot: the client calls a tool, the server returns a result. Elicitation adds a third move — mid-call, the server can send elicitation/create and wait for a human answer before it continues.",
+          "bullets": [
+            "Added alongside Tools, Resources, Prompts, and Sampling as a core MCP capability",
+            "Flow runs server → client → human → client → server, all inside one tool call",
+            "Only usable if the client declares the elicitation capability during initialize"
+          ],
+          "symbol": "person.fill.questionmark",
+          "table": null
+        },
+        {
+          "id": "75827093-0362-4e48-beb1-943e063afbe9",
+          "kind": "problem",
+          "title": "Without It: Guess, Fail, or Over-Ask Up Front",
+          "body": "Before elicitation, a server missing one piece of information had three bad options.",
+          "bullets": [
+            "Guess a default and risk silently doing the wrong thing (booking the wrong seat class, deploying to the wrong region)",
+            "Fail the whole call with an error, forcing the user to re-read docs and retry with more arguments",
+            "Demand every possible parameter up front in the tool schema, even the ones only needed 1% of the time"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "b74fec36-951d-4d4d-a2fd-77b568569567",
+          "kind": "solution",
+          "title": "elicitation/create: One Request, One Flat Schema",
+          "body": "The server sends a single JSON-RPC request with a human-readable message and a requestedSchema describing exactly what it needs back.",
+          "bullets": [
+            "requestedSchema is deliberately restricted to a flat object of primitives — string, number, boolean, enum — no nested objects or arrays",
+            "That restriction exists so any client can auto-generate a simple form UI without custom rendering logic per server",
+            "The client returns one of three actions: accept (with data matching the schema), decline, or cancel"
+          ],
+          "symbol": "list.bullet.rectangle.portrait",
+          "table": null
+        },
+        {
+          "id": "e92bab21-6f5a-4433-8d9c-39c75ee9fed2",
+          "kind": "architecture",
+          "title": "Where It Sits Inside a Tool Call",
+          "body": "Elicitation is nested inside the request/response pair of the tool call that triggered it — the original call doesn't resolve until the elicitation does.",
+          "bullets": [
+            "Step 1 — client calls tools/call, e.g. deploy_service",
+            "Step 2 — server realizes the target environment wasn't specified, sends elicitation/create with an enum of valid environments",
+            "Step 3 — client renders a prompt/form, a human picks 'staging', client replies action: 'accept', content: { environment: 'staging' }",
+            "Step 4 — server resumes the original deploy_service call using that answer and returns its normal tool result"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "table": null
+        },
+        {
+          "id": "c8cfcddf-96de-4731-975a-dc3c81f606e1",
+          "kind": "example",
+          "title": "A Concrete Case: An Expense-Filing Tool",
+          "body": "A finance MCP server exposes file_expense(amount, merchant). An agent calls it for a $340 charge from an unfamiliar vendor.",
+          "bullets": [
+            "Server's policy engine flags charges over $300 from new merchants as needing a cost-center tag",
+            "Instead of failing, it sends elicitation/create: 'Which cost center should this be billed to?' with an enum of the user's 4 valid cost centers",
+            "User picks one in the client's UI; the server receives { costCenter: 'eng-infra' } and completes the filing in the same turn",
+            "If the user hits cancel instead, the server returns a normal tool error explaining the expense was not filed — no silent partial state"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "table": null
+        },
+        {
+          "id": "114627e8-40e4-4c30-b171-0dbfe7ff889d",
+          "kind": "comparison",
+          "title": "Elicitation vs. the Alternatives",
+          "body": "Each option trades off differently between friction and user control.",
+          "bullets": [
+            "Elicitation is the only one of these that's scoped to exactly the missing field, decided at the moment it's needed"
+          ],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Approach",
+              "When the question is asked",
+              "Can it be more than one flat field?"
+            ],
+            "rows": [
+              [
+                "Elicitation",
+                "Mid-call, only when actually needed",
+                "No — flat schema only"
+              ],
+              [
+                "Required tool parameters",
+                "Up front, every call, even if rarely needed",
+                "Yes, any shape"
+              ],
+              [
+                "Sampling (server asks the LLM)",
+                "Mid-call, but asks the model, not the human",
+                "N/A — no human schema"
+              ],
+              [
+                "Fail with an error message",
+                "After the call already failed",
+                "N/A — no structured answer"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "9df44de2-040f-4bae-93df-8be70dd90c00",
+          "kind": "problem",
+          "title": "Where Elicitation Breaks Down",
+          "body": "It's a narrow, deliberately limited primitive — not a general-purpose forms engine.",
+          "bullets": [
+            "Blocks headless or fully-autonomous agents: if nothing is watching the client UI, the request just times out",
+            "The flat-schema limit is intentional, so don't design a tool that needs five nested fields answered at once — split it into separate elicitations or a real UI flow",
+            "A malicious or careless server could spam elicitations to pressure a user into approving something — clients should rate-limit and let users disable it per-server",
+            "Never use it to collect secrets a server shouldn't see (passwords, tokens) — the spec explicitly calls this out as a misuse"
+          ],
+          "symbol": "exclamationmark.shield.fill",
+          "table": null
+        },
+        {
+          "id": "1e1109ce-f0a6-4c1e-9870-b074e63c261e",
+          "kind": "takeaways",
+          "title": "Key Takeaways",
+          "body": null,
+          "bullets": [
+            "Elicitation lets a server ask a human one well-defined question mid-tool-call instead of guessing or failing",
+            "requestedSchema is intentionally flat (primitives + enums only) so any client can render it without custom code",
+            "The client always answers with accept / decline / cancel — the server must handle all three, not just the happy path",
+            "It needs a human in the loop; it's the wrong tool for fully autonomous, unattended agents",
+            "Use it for the rare, conditional field — not as a substitute for a well-designed tool schema"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "7500421f-a167-40b4-b11d-bedabf3cee83",
+            "prompt": "Who initiates an elicitation request, and who answers it?",
+            "options": [
+              "The client initiates it and the server answers",
+              "The server initiates it (elicitation/create) and a human, via the client's UI, answers",
+              "The LLM initiates it and another LLM answers",
+              "Elicitation has no request/response — it's a passive subscription"
+            ],
+            "correctIndex": 1,
+            "explanation": "A server sends elicitation/create mid-tool-call when it needs information only a human can reliably provide; the client is responsible for turning that into a UI prompt and relaying the human's answer back."
+          },
+          {
+            "id": "46c7b358-6445-46df-b69b-00a7f4b56992",
+            "prompt": "Why is an elicitation's requestedSchema restricted to a flat object of primitives?",
+            "options": [
+              "To save bandwidth on slow connections",
+              "So any MCP client can auto-generate a simple form without needing custom per-server UI code",
+              "Because JSON-RPC can't encode nested objects",
+              "To prevent servers from ever asking more than one question total"
+            ],
+            "correctIndex": 1,
+            "explanation": "The spec deliberately limits requestedSchema to string/number/boolean/enum fields in a flat object so a generic client can render a usable form automatically — supporting arbitrary nested shapes would push UI complexity onto every client implementation."
+          },
+          {
+            "id": "ecbf8137-d5a2-4957-94d4-0fdc543add32",
+            "prompt": "What are the three possible actions a client can return for an elicitation request?",
+            "options": [
+              "success, failure, retry",
+              "accept, decline, cancel",
+              "yes, no, maybe",
+              "ok, error, timeout"
+            ],
+            "correctIndex": 1,
+            "explanation": "A server handling elicitation must branch on all three: accept comes with data matching the schema, decline means the user explicitly said no, and cancel means the user dismissed the prompt without answering — these carry different meanings and shouldn't be treated identically."
+          }
+        ]
+      },
+      "references": [],
+      "id": "d8d4f999-4dd0-4c77-be93-4b986ab1c764",
+      "publishedDate": "2026-12-04T06:47:55Z"
+    },
+    {
+      "title": "Gemini Agent: Google's Bet on One Universal Work Agent",
+      "subtitle": "A single prompt box, four memory types, and model routing across Gemini and Claude — announced at Gemini at Work 2026.",
+      "category": "AI News",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "gemini",
+        "ai-agents",
+        "google-cloud",
+        "enterprise-ai",
+        "multi-agent"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "bubble.left.and.bubble.right.fill",
+      "summary": "At Gemini at Work 2026, Google Cloud CEO Thomas Kurian introduced the Gemini agent: a single, persistent agent reachable from one prompt box across web, mobile, desktop, and third-party apps, which can act as a personal assistant, a role-based 'coworker agent' with its own identity, or an orchestrator of temporary sub-agents. It routes work across the Gemini family and Anthropic's Claude models, keeps four distinct memory types, and ships with governance controls like per-agent identity and an 'Agent Gateway' policy layer.",
+      "slides": [
+        {
+          "id": "c3e19feb-db5c-4211-acd4-6be1440d9c8e",
+          "kind": "cover",
+          "title": "One Prompt Box for All of Work",
+          "body": "Google Cloud's Gemini agent, unveiled at its Gemini at Work 2026 keynote, collapses chat, autonomous task execution, and code generation into a single agent reachable from one interface — users state an objective and return to finished work.",
+          "bullets": [
+            "Announced by Google Cloud CEO Thomas Kurian at Gemini at Work 2026",
+            "Available across web, iOS/Android, Windows/Mac, the command line, Workspace, Microsoft 365, and Slack",
+            "Can also run headless or be embedded inside third-party applications"
+          ],
+          "symbol": "bubble.left.and.bubble.right.fill",
+          "table": null
+        },
+        {
+          "id": "392c1050-392b-45b3-85c3-c4e69729be5d",
+          "kind": "problem",
+          "title": "Work Is Scattered Across a Dozen Separate Tools",
+          "body": "Google frames the problem as fragmentation: chat for questions, a separate agent for coding, another for image generation, and no shared memory between any of them.",
+          "bullets": [
+            "Each tool typically starts from zero context about the user's ongoing projects",
+            "Long-running work historically dies when a laptop closes or a browser tab is lost",
+            "Teams end up building bespoke integrations per tool instead of one shared agent surface"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "e73b7745-f688-4725-af7d-42618f83f803",
+          "kind": "solution",
+          "title": "Persistent Execution, Four Kinds of Memory",
+          "body": "The Gemini agent runs in the cloud with one shared set of memories and context across every device and channel, including long-running jobs that continue after the user logs off.",
+          "bullets": [
+            "Session memory — keeps context for a specific long-running task",
+            "Semantic memory — a structured knowledge base the agent builds over time",
+            "Procedural memory — how work gets done, including skills the agent writes for itself",
+            "Episodic memory — a history of the agent's own past actions"
+          ],
+          "symbol": "brain.head.profile",
+          "table": null
+        },
+        {
+          "id": "14128faa-3f1e-4b9d-a037-47525eea98e2",
+          "kind": "architecture",
+          "title": "Coworker Agents Get Their Own Identity",
+          "body": "Beyond acting as a personal assistant, a user can describe a role and have the agent instantiate a persistent 'coworker agent' with its own Workspace identity.",
+          "bullets": [
+            "A coworker agent gets its own email (e.g. an @agents.company.com address), calendar, Drive, and directory presence",
+            "Colleagues can @mention it in Chat or tag it in document comments, and its edits show up under its own name in version history",
+            "For short-lived jobs, the agent instead spins up temporary, job-specific sub-agents that it coordinates in parallel or in sequence",
+            "It routes each piece of work to the best-fit model, orchestrating across the Gemini family and, as of this announcement, Claude models from Anthropic"
+          ],
+          "symbol": "person.2.badge.gearshape.fill",
+          "table": null
+        },
+        {
+          "id": "6a7a4c16-cf33-4725-9096-cef3b8389ee1",
+          "kind": "example",
+          "title": "A Concrete Case: Bradesco's Document Review",
+          "body": "Google's keynote cites Bradesco, a Brazilian bank, as a customer using the agent for document-heavy compliance work.",
+          "bullets": [
+            "Document review time dropped from roughly 1 hour to about 5 minutes per document, per Google's reporting",
+            "Risk inconsistencies fell by more than 60%",
+            "Google reports more than 10% financial efficiencies from the deployment",
+            "These are vendor-reported figures from the keynote, not an independently audited study"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "table": null
+        },
+        {
+          "id": "96fa7fd8-4b7f-4aef-8012-0d687bc54c26",
+          "kind": "comparison",
+          "title": "Customer Numbers Cited in the Keynote",
+          "body": "Google's keynote leaned heavily on named-customer metrics rather than general benchmarks — a useful signal of where the agent is already in production, read with the caveat that all figures are self-reported.",
+          "bullets": [
+            "All numbers below are as stated by Google in the announcement, not independently verified"
+          ],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Customer",
+              "Reported result"
+            ],
+            "rows": [
+              [
+                "Bradesco",
+                "Document review: 1 hour → 5 minutes; 60%+ fewer risk inconsistencies"
+              ],
+              [
+                "Commerzbank",
+                "Document QA work cut from 20 hours to 1"
+              ],
+              [
+                "Nokia",
+                "Issue resolution time cut by up to 80%"
+              ],
+              [
+                "Bloomberg Media",
+                "SQL query accuracy up 63% during development"
+              ],
+              [
+                "Home Depot",
+                "Phone call resolution speed up roughly 4x"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "fac7b7d2-67a4-4449-a2af-81618230556d",
+          "kind": "problem",
+          "title": "What the Announcement Doesn't Say",
+          "body": "For a keynote this dense with capability claims, several basic facts about the product itself are missing.",
+          "bullets": [
+            "No general-availability date or list pricing was given for the Gemini agent as a whole",
+            "Financial Services and Legal specializations are explicitly labeled 'preview,' not GA; Government, Healthcare, and Retail are only 'coming soon'",
+            "Every customer metric comes from Google's own keynote framing — none are cited to an independent benchmark or audit",
+            "'Model choice' today reportedly includes Claude alongside Gemini, but the keynote gives no detail on how routing decisions are made or priced per model"
+          ],
+          "symbol": "exclamationmark.shield.fill",
+          "table": null
+        },
+        {
+          "id": "7992fda2-f8d5-40a1-bcc5-c219e6347015",
+          "kind": "takeaways",
+          "title": "Key Takeaways",
+          "body": null,
+          "bullets": [
+            "Gemini agent unifies chat, task execution, and coding into one persistent, multi-device agent with shared memory",
+            "It can act as a personal assistant, a role-based 'coworker agent' with its own identity, or an orchestrator of temporary sub-agents",
+            "Google says it routes work across Gemini and Claude models today, with more models planned",
+            "Governance leans on per-agent cryptographic identity and an 'Agent Gateway' policy layer, not just account-level permissions",
+            "Headline customer metrics are real but self-reported and vendor-framed — treat them as directional, not audited benchmarks"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "d4e9a40e-0baa-4d13-8181-af299611c4f8",
+            "prompt": "Besides acting as a personal assistant, what other persistent role can the Gemini agent take on inside Google Workspace?",
+            "options": [
+              "A read-only reporting dashboard",
+              "A 'coworker agent' with its own identity — email, calendar, Drive, and directory presence",
+              "A browser extension with no account of its own",
+              "A static chatbot embedded only in Gmail"
+            ],
+            "correctIndex": 1,
+            "explanation": "Google's keynote describes a mode where a user defines a role and the system creates a persistent coworker agent with its own Workspace account, so colleagues can @mention or assign it work like a team member, scoped to only what's explicitly shared with it."
+          },
+          {
+            "id": "dc35bab9-c03c-4abf-905b-d20835e9d7de",
+            "prompt": "Which models does Google say the Gemini agent routes work across, as of this announcement?",
+            "options": [
+              "Only Google's own Gemini family",
+              "Gemini and Claude (from Anthropic) today, with other models planned",
+              "Only open-weight models like Gemma",
+              "A single fixed model with no routing"
+            ],
+            "correctIndex": 1,
+            "explanation": "The keynote explicitly states the agent orchestrates across the Gemini family and Claude models from Anthropic today, with other private and open models planned — a notable detail since it's a direct competitor including a rival's models by choice."
+          },
+          {
+            "id": "843e03e2-97ef-42e9-ae78-d39a9e870fcd",
+            "prompt": "What's the key caveat to keep in mind about the customer-result numbers Google cited (e.g. Bradesco's review-time drop)?",
+            "options": [
+              "They were independently audited by a third party before publication",
+              "They are self-reported by Google and the named customers in a vendor keynote, not externally verified",
+              "They only apply to the free tier of the product",
+              "They measure the Gemini agent against no baseline at all"
+            ],
+            "correctIndex": 1,
+            "explanation": "The announcement is a vendor keynote adaptation; all customer metrics are reported by Google and its customers as part of the marketing narrative, with no independent audit cited — a useful, but not neutral, data point."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "d111de81-a396-4b50-b78e-53b742f9b614",
+          "title": "Welcome to Gemini at Work 2026: Introducing the Gemini agent — Google Cloud Blog",
+          "url": "https://cloud.google.com/blog/products/ai-machine-learning/welcome-to-gemini-at-work-2026"
+        }
+      ],
+      "id": "0b4e1aa6-108b-41f0-aaa7-fb7a77c747cd",
+      "publishedDate": "2026-12-04T06:47:55Z"
+    },
+    {
       "title": "Mixture of Experts: Bigger Models Without Bigger Bills",
       "subtitle": "Why DeepSeek-V3 has 671B parameters but costs about as much to run as a 37B dense model.",
       "category": "LLMs",
@@ -10805,383 +11205,6 @@
       },
       "references": [],
       "publishedDate": "2026-11-26T18:46:17Z"
-    },
-    {
-      "title": "TokenEconomizer: Agents That Get Cheaper With Experience",
-      "subtitle": "A black-box plugin cuts AI coding-agent costs up to 31% by learning from each finished session",
-      "category": "AI Concepts",
-      "difficulty": "Intermediate",
-      "postKind": "paper",
-      "tags": [
-        "agentic-coding",
-        "cost-optimization",
-        "token-efficiency",
-        "microsoft-research",
-        "swe-bench",
-        "llm-agents"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "arrow.counterclockwise",
-      "summary": "TokenEconomizer is a Microsoft Research / UC Berkeley plugin that watches a coding agent's finished sessions and uses that history to prune unused tools, promote confirmed repo-specific notes, and interrupt failure loops — without touching the underlying model. Across 277 SWE-Bench tasks it cut mean cost per task 18.4-30.9% while Pass@1 held or improved in 4 of 5 agent-model combinations.",
-      "slides": [
-        {
-          "id": "e9788010-dea3-44c5-8600-2924cd83a6c4",
-          "kind": "cover",
-          "title": "Coding Agents Start Every Session From Zero",
-          "body": null,
-          "bullets": [
-            "Profiling Claude Code on 60 SWE-Bench tasks: after 5 completed tasks in one repo, 30% of tool calls just repeated an earlier action in that same repo",
-            "Agents were handed 23 tool descriptions per turn on average — 16 of them were never called",
-            "The 17% of tasks that failed outright accounted for 32% of total spending"
-          ],
-          "symbol": "arrow.counterclockwise",
-          "table": null
-        },
-        {
-          "id": "7e8b94d9-dd0a-4d59-9c84-c44c73cbc1ad",
-          "kind": "problem",
-          "title": "Every Session Pays the Same Learning Tax",
-          "body": null,
-          "bullets": [
-            "A fresh agent session re-discovers repo facts, loads tools it will never touch, and can repeat a fix that already failed — the harness carries no memory across runs",
-            "Three existing open-source cost-saving plugins each helped in some repositories but hurt in others; nothing generalized",
-            "The question Microsoft Research and UC Berkeley set out to answer: can experience accumulated in a repo make the next task in that repo cheaper, without touching the model itself?"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "5ea467dc-03fc-437a-9903-dd0e6430b943",
-          "kind": "solution",
-          "title": "Three Black-Box Levers, Zero Model Changes",
-          "body": null,
-          "bullets": [
-            "Micro-skills: one-line, repo-specific notes. A pattern must repeat across several sessions before it's promoted into the next session's starting context — one-off coincidences get filtered out",
-            "Tool pruning: strips tools the agent's history suggests it won't need; core run/edit tools are always kept, and pruned tools can be restored",
-            "Failure-loop intervention: a judge model checks whether the agent is genuinely stuck; if so, it gets a short nudge toward a different approach instead of grinding on the same dead end",
-            "All three work only through interfaces the agent already exposes — no fine-tuning, no weight access — and reported savings already include the cost of running TokenEconomizer itself"
-          ],
-          "symbol": "brain.head.profile",
-          "table": null
-        },
-        {
-          "id": "9dd11034-7d1b-4ec5-91d3-2c835daba344",
-          "kind": "architecture",
-          "title": "Learning Only Sticks Once It's Confirmed",
-          "body": null,
-          "bullets": [
-            "A note doesn't enter the starting context the first time it appears — it must be corroborated across multiple sessions first",
-            "If later evidence contradicts a stored note, it's retired rather than left to mislead the next run",
-            "The controller keeps revising: today's chosen tools and notes are never locked in permanently"
-          ],
-          "symbol": "gearshape.2.fill",
-          "table": null
-        },
-        {
-          "id": "967a91e6-5f85-48f4-ac0f-0b9abcc3fc7e",
-          "kind": "comparison",
-          "title": "Where the Savings Actually Landed",
-          "body": "Figures are Microsoft Research's own reported benchmark ranges; costs fell in every one of the 30 repo x agent-model pairs tested on SWE-Bench, with no case of net loss.",
-          "bullets": [],
-          "symbol": "chart.line.downtrend.xyaxis",
-          "table": {
-            "headers": [
-              "Workload",
-              "Cost change",
-              "Quality"
-            ],
-            "rows": [
-              [
-                "SWE-Bench (277 tasks, 6 repos, 5 agent-model combos)",
-                "-18.4% to -30.9% mean cost/task",
-                "Pass@1 rose in 4 of 5 combos"
-              ],
-              [
-                "Web-Bench (sequential web dev)",
-                "-16.0% to -21.2%",
-                "stable"
-              ],
-              [
-                "Security auditing (new repo every task)",
-                "-6.4% to -19.6%",
-                "stable"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "4ea286fa-ba09-4925-9775-dc059d5d066e",
-          "kind": "example",
-          "title": "The Cold-Start Cost Is Real — and Temporary",
-          "body": null,
-          "bullets": [
-            "On a brand-new repo, the first task or two can cost slightly more than the default agent, since there's no history yet to act on",
-            "By the sixth task in every tested repository, cumulative cost had already dropped below the no-memory baseline",
-            "Compare that to just telling the model to 'think less': lowering reasoning effort saved a similar or larger amount of money, but caused a real hit to task success — TokenEconomizer's savings didn't cost accuracy"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "2c124d74-55f2-46c6-aa0f-386c0def7a4c",
-          "kind": "problem",
-          "title": "When This Trick Doesn't Pay Off",
-          "body": null,
-          "bullets": [
-            "One-off repos with no repeat sessions get little benefit — there's no history to learn from, and you may eat a small first-task premium instead",
-            "The open-source failure-loop intervention only alerts the developer when the agent is stuck — it doesn't resume and fix the task for you",
-            "It's a serving-cost fix, not an accuracy fix: it won't make a weak agent solve harder bugs, only make the same agent cheaper to run"
-          ],
-          "symbol": "xmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "4251df28-75a8-47c4-b530-fd1c893cb6a9",
-          "kind": "takeaways",
-          "title": "The Core Idea to Remember",
-          "body": null,
-          "bullets": [
-            "The biggest inefficiency in agentic coding wasn't bad reasoning — it was re-deriving the same repo facts over and over",
-            "A black-box controller watching session logs, with no access to model weights, cut costs 18-31% on the primary benchmark while Pass@1 held or improved",
-            "The pattern worth remembering: confirm a pattern across sessions before trusting it, and retract anything later evidence contradicts"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "a57ef8eb-4bff-45ba-b96d-c1c61f962acf",
-            "prompt": "What does TokenEconomizer's 'micro-skill' mechanism require before a note affects a future session?",
-            "options": [
-              "The note must repeat across several sessions before being promoted into the starting context",
-              "The note is added to context immediately the first time it's observed",
-              "A human developer must manually approve every note",
-              "The underlying model must be fine-tuned on the note"
-            ],
-            "correctIndex": 0,
-            "explanation": "Micro-skills require corroboration: a pattern has to show up across multiple sessions before TokenEconomizer trusts it enough to add it to the next session's starting context, which is what keeps one-off coincidences from polluting future runs."
-          },
-          {
-            "id": "fbd444b2-c3a3-4255-9a75-95cb6f705a43",
-            "prompt": "On the 277-task SWE-Bench evaluation, what happened to mean cost per task?",
-            "options": [
-              "It increased 18-31% due to TokenEconomizer's own overhead",
-              "It fell 18.4-30.9%, with costs dropping in every one of the 30 repo-model pairs tested",
-              "It stayed exactly flat across all repositories",
-              "It fell only on the single best-performing repository"
-            ],
-            "correctIndex": 1,
-            "explanation": "Microsoft Research reported mean cost per task falling 18.4-30.9% across 277 SWE-Bench tasks spanning 6 repositories and 5 agent-model combinations, with savings in all 30 repo x combination pairs and no case of net loss."
-          },
-          {
-            "id": "4a9922bd-0615-4461-9742-478fb73734e7",
-            "prompt": "How does TokenEconomizer's approach compare to simply lowering a model's reasoning effort to save cost?",
-            "options": [
-              "Lowering reasoning effort is strictly better in every way",
-              "Lowering reasoning effort saved a similar or larger amount, but caused real accuracy degradation; TokenEconomizer's savings held Pass@1 stable or higher",
-              "They produce identical cost and accuracy results",
-              "TokenEconomizer always costs more than lowering reasoning effort"
-            ],
-            "correctIndex": 1,
-            "explanation": "The paper's own comparison notes that cutting reasoning effort can match or beat TokenEconomizer's cost savings, but at a real cost to task success — whereas TokenEconomizer's savings came without that accuracy tradeoff, since Pass@1 rose in 4 of 5 tested combinations."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "14c7fab5-3f92-420d-9f66-f18fd71e8a9f",
-          "title": "TokenEconomizer: Learning from Experience to Make AI Coding Agents More Efficient",
-          "url": "https://www.microsoft.com/en-us/research/blog/tokeneconomizer-learning-from-experience-to-make-ai-coding-agents-more-efficient/"
-        }
-      ],
-      "id": "eeb63983-7651-4c2a-821f-4df992ae9681",
-      "publishedDate": "2026-11-26T12:50:17Z"
-    },
-    {
-      "title": "Agent Lightning v1.0: RL Without Rewriting Your Agent",
-      "subtitle": "Microsoft's rebuilt RL framework lets the harness you already ship own the training loop, lifting Qwen3.5-9B's SWE-bench score 14.6 points",
-      "category": "AI Innovations",
-      "difficulty": "Advanced",
-      "postKind": "release",
-      "tags": [
-        "reinforcement-learning",
-        "agentic-rl",
-        "agent-training",
-        "microsoft-research",
-        "kubernetes",
-        "swe-bench"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "bolt.fill",
-      "summary": "Agent Lightning v1.0 is Microsoft Research's open-source, ~3,500-line rebuild of its agentic RL framework around 'Harnessed Agentic RL': the production agent harness (mini-SWE-agent, OpenHands, Claude Code, Codex, etc.) keeps running the environment loop unchanged, reaching the model only through an OpenAI-compatible proxy, while a separate trainer built on verl adapts to whatever variable-length rollouts come back. On SWE-bench Verified, RL training with about 6,000 samples raised Qwen3.5-9B's Pass@1 from 41.8% to 56.4%.",
-      "slides": [
-        {
-          "id": "bb2e96d2-94d8-48be-bc7c-ae55be352589",
-          "kind": "cover",
-          "title": "Training Agents Without Rebuilding Them",
-          "body": null,
-          "bullets": [
-            "Agent Lightning v1.0 is Microsoft Research's open-source agentic reinforcement-learning framework — a full rebuild of the original Agent Lightning project",
-            "The entire system is about 3,500 lines of code, released on GitHub as microsoft/agent-lightning",
-            "Core claim: the harness you already run in production — mini-SWE-agent, OpenHands, OpenClaw, or your own Claude Code/Codex-based setup — can drive RL training unchanged"
-          ],
-          "symbol": "bolt.fill",
-          "table": null
-        },
-        {
-          "id": "6ebdccaf-bebb-44ec-acac-3e6f1f0d8b8b",
-          "kind": "problem",
-          "title": "RL Frameworks Usually Make You Rebuild the Agent",
-          "body": null,
-          "bullets": [
-            "Most agentic RL setups require reimplementing the agent's control loop inside the training framework, so what gets optimized no longer matches what actually ships",
-            "That mismatch means every harness change — a new tool, a different prompt structure — means touching the trainer too",
-            "Earlier systems like verl, AReaL, and slime solved real parts of this, but still assumed the trainer, not the harness, owns the agent-environment loop"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "8fe961dd-2a44-4171-9704-cdfded9d68ed",
-          "kind": "solution",
-          "title": "Harnessed Agentic RL: the Harness Owns the Loop",
-          "body": null,
-          "bullets": [
-            "Agents reach the model only through an OpenAI-compatible LLM proxy, so existing harness code doesn't need to change at all to become trainable",
-            "The harness — not the trainer — runs the environment interaction loop, so one rollout can produce a variable number of training samples instead of a fixed shape",
-            "Three pieces split the work: an API Gateway (rollouts, models, events, the LLM proxy), a Rollout Controller (runs agents as local processes or Kubernetes jobs), and a Customized Trainer built on verl that assembles training data from what comes back"
-          ],
-          "symbol": "point.3.connected.trianglepath.dotted",
-          "table": null
-        },
-        {
-          "id": "bc7ed3ec-5a12-44bb-8be9-82243330e05d",
-          "kind": "architecture",
-          "title": "Variable-Length Rollouts Break Standard RL Plumbing",
-          "body": null,
-          "bullets": [
-            "Letting the harness freely call tools means retokenization and merging samples back into a consistent training batch becomes nontrivial — the framework had to solve this directly",
-            "Advantage calculation and loss normalization both need to work across rollouts that produced very different numbers of samples, not a fixed batch shape",
-            "Collocated Async RL lets rollout generation and model updates share the same GPUs — about a 2x end-to-end speedup over synchronous RL, using fewer GPUs than typical async setups"
-          ],
-          "symbol": "cpu.fill",
-          "table": null
-        },
-        {
-          "id": "04cd2cc0-75ca-4144-9d25-6861339ee88d",
-          "kind": "comparison",
-          "title": "The Headline Result",
-          "body": "Training used about 6,000 samples from the open-sourced SWE-smith dataset; the reported gain is +14.6 percentage points absolute on SWE-bench Verified.",
-          "bullets": [],
-          "symbol": "chart.line.uptrend.xyaxis",
-          "table": {
-            "headers": [
-              "Setup",
-              "SWE-bench Verified (Pass@1)"
-            ],
-            "rows": [
-              [
-                "Qwen3.5-9B, before RL",
-                "41.8%"
-              ],
-              [
-                "Qwen3.5-9B, after RL (~6K samples)",
-                "56.4%"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "2e5d4679-b006-4d27-b3d7-e38ed380768e",
-          "kind": "example",
-          "title": "Running It Without Paid Sandboxes",
-          "body": null,
-          "bullets": [
-            "v1.0 adds native Kubernetes support: agent rollouts run as standard Kubernetes jobs instead of requiring a paid sandbox service like Modal Sandbox or E2B",
-            "A complete coding-agent training example ships with the release, so a team can point its own harness at the API Gateway and start collecting rollouts immediately",
-            "In 200-step experiments, combining rollout-level advantage with rollout-level normalization reached a validation reward of about 0.37 while keeping policy entropy noticeably steadier than the alternative"
-          ],
-          "symbol": "server.rack",
-          "table": null
-        },
-        {
-          "id": "7f4423dc-24ce-430c-b116-e87b9c2cc69a",
-          "kind": "problem",
-          "title": "What It Doesn't Solve",
-          "body": null,
-          "bullets": [
-            "You still need real infrastructure — a Kubernetes cluster (self-managed or cloud) plus enough GPUs to run rollouts and training together; this isn't a laptop-scale tool",
-            "Microsoft's announcement doesn't state the framework's license explicitly, only that it's open-sourced on GitHub — check the repo directly before adopting it commercially",
-            "It optimizes whatever harness you point it at; if that harness's tool interface is unstable or poorly scoped, RL will dutifully optimize against that instability too"
-          ],
-          "symbol": "xmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "6a2e58bd-749a-4cd4-8467-0a2390fae3c1",
-          "kind": "takeaways",
-          "title": "The Core Idea to Remember",
-          "body": null,
-          "bullets": [
-            "The core idea: let the production harness keep owning the agent loop, and make the trainer adapt to whatever that loop produces — not the other way around",
-            "That decoupling is what let Microsoft report a 14.6-point SWE-bench Verified gain while keeping the framework at roughly 3,500 lines of code",
-            "Collocated Async RL — rollout and training sharing the same GPUs — is the detail worth remembering: it bought roughly 2x throughput without extra hardware"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "41173daa-14a3-43ed-aa5c-579c3b8585e4",
-            "prompt": "What is the central idea behind 'Harnessed Agentic RL' in Agent Lightning v1.0?",
-            "options": [
-              "The training framework reimplements the agent's control loop for maximum control",
-              "The production harness keeps running the environment loop unchanged, reaching the model only through an OpenAI-compatible proxy, while the trainer adapts to the resulting rollouts",
-              "Agents are trained entirely offline with no harness involved at all",
-              "Every harness must be rewritten in verl before training can begin"
-            ],
-            "correctIndex": 1,
-            "explanation": "Harnessed Agentic RL flips the usual assumption: instead of the trainer owning the agent-environment loop, the harness you already run in production keeps doing that job unchanged, and the trainer is built to handle whatever variable-length rollouts come back."
-          },
-          {
-            "id": "3f27aa0e-f736-4f45-9244-942e22ce2f39",
-            "prompt": "What SWE-bench Verified result did Microsoft report for Qwen3.5-9B after RL training with Agent Lightning v1.0?",
-            "options": [
-              "Pass@1 fell from 56.4% to 41.8%",
-              "Pass@1 rose from 41.8% to 56.4%, a 14.6 point gain, using about 6,000 training samples",
-              "No change was measured on SWE-bench Verified",
-              "Pass@1 reached 100% after training"
-            ],
-            "correctIndex": 1,
-            "explanation": "Using roughly 6,000 samples from the SWE-smith dataset, RL training under the harnessed-RL setup lifted Qwen3.5-9B's SWE-bench Verified Pass@1 from 41.8% to 56.4%, a 14.6 percentage point absolute gain."
-          },
-          {
-            "id": "e4bf3587-6f74-464a-80f4-09b1c5ce5a71",
-            "prompt": "What does Collocated Async RL do in Agent Lightning v1.0?",
-            "options": [
-              "It runs rollout generation and model updates on separate, dedicated GPU pools",
-              "It lets rollout generation and model updates share the same GPUs, achieving about a 2x end-to-end speedup over synchronous RL with fewer GPUs than typical async setups",
-              "It disables asynchronous training entirely in favor of a fully synchronous pipeline",
-              "It only applies to inference, not training"
-            ],
-            "correctIndex": 1,
-            "explanation": "Collocated Async RL is Agent Lightning v1.0's scheme for sharing GPUs between rollout generation and model updates, which Microsoft reports delivers roughly a 2x end-to-end speedup over synchronous RL while using fewer GPUs than conventional asynchronous approaches."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "c0ac1618-a8e1-438f-85e0-4b7599671d56",
-          "title": "Agent Lightning v1.0: A 3,500-Line Lightweight Agentic RL Framework for Training Agents with Real Harnesses",
-          "url": "https://www.microsoft.com/en-us/research/blog/agent-lightning-v1-0-a-3500-line-lightweight-agentic-rl-framework-for-training-agents-with-real-harnesses/"
-        }
-      ],
-      "id": "838d6265-dbfb-43db-94b2-6b1be8943291",
-      "publishedDate": "2026-11-26T12:50:16Z"
     }
   ]
 }
