@@ -1,6 +1,221 @@
 {
   "posts": [
     {
+      "title": "Model Quantization: Shrinking LLMs Without Losing Their Minds",
+      "subtitle": "How a 70-billion-parameter model learns to live in 35GB, or less.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "quantization",
+        "inference-optimization",
+        "gptq",
+        "awq",
+        "model-compression",
+        "llms"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "memorychip.fill",
+      "summary": "Quantization shrinks an LLM's weights from 16-bit floats down to 8-bit or 4-bit integers, cutting memory footprint roughly 2x to 4x with little quality loss when done carefully. The real skill is in how the scale factors are chosen and which weights get protected — naive rounding degrades a model fast, but methods like GPTQ and AWQ keep it close to the original.",
+      "slides": [
+        {
+          "id": "d23e65ff-6e24-4550-ac66-72b561e104ff",
+          "kind": "cover",
+          "title": "Same Weights, a Quarter of the Bytes",
+          "body": "LLM inference is usually bottlenecked by how fast weights move from memory to the compute units, not by raw arithmetic. Quantization attacks that bottleneck directly by storing each weight in fewer bits.",
+          "bullets": [
+            "FP16 stores each weight in 16 bits; INT8 and INT4 store the same weight in 8 or 4 bits",
+            "Smaller weights mean less memory bandwidth per token generated — often the single biggest lever on inference speed",
+            "It's applied after training (post-training quantization) in the vast majority of real deployments, no retraining required"
+          ],
+          "symbol": "memorychip.fill",
+          "table": null
+        },
+        {
+          "id": "39f3f362-f3c8-49a9-b621-98feeda78e25",
+          "kind": "problem",
+          "title": "Why a 70B Model Won't Fit on Your GPU",
+          "body": "Weight storage scales linearly with bit width, and consumer and even datacenter GPUs run out of memory fast.",
+          "bullets": [
+            "A 70B-parameter model in FP16 needs roughly 140GB just to hold the weights — two 80GB A100s before a single token is generated",
+            "Inference is memory-bandwidth bound: the GPU spends more time waiting on weights to arrive from HBM than doing the matrix multiply itself",
+            "Bigger context and larger batches add a separate KV-cache memory cost on top of the weights"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "95c8e6f9-6864-4220-bbfa-dd115b75b0a2",
+          "kind": "concept",
+          "title": "The Core Trick: Scale and Round",
+          "body": "Quantization maps a continuous range of float weights onto a small set of integers using a scale factor (and often a zero-point for asymmetric ranges).",
+          "bullets": [
+            "Basic formula: q = round(w / scale) + zero_point, where scale is chosen from the real min/max of the weights in that group",
+            "Dequantizing for the matmul reverses it: w_approx = (q - zero_point) * scale — the error is whatever rounding threw away",
+            "Granularity matters: a single scale per whole tensor is crude; per-channel or per-group (e.g. every 128 weights) scales cut error a lot for barely more storage",
+            "4-bit integers only represent 16 distinct values per weight — all the skill is in choosing where those 16 values land"
+          ],
+          "symbol": "number",
+          "table": null
+        },
+        {
+          "id": "bbd6ab3f-5e28-490d-a133-a24363c4dff9",
+          "kind": "comparison",
+          "title": "The Methods Aren't Interchangeable",
+          "body": "Later post-training methods got smarter about which weights matter, not just how finely to round them.",
+          "bullets": [
+            "GPTQ and AWQ are the two methods most production 4-bit models trace back to; GGUF is a file format, not a quantization algorithm, and can store several of these schemes"
+          ],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Method",
+              "Bits",
+              "Core idea",
+              "Best for"
+            ],
+            "rows": [
+              [
+                "Naive round-to-nearest",
+                "8 / 4",
+                "Uniform rounding, no calibration data",
+                "Quick experiments only — accuracy drops fast below 8-bit"
+              ],
+              [
+                "GPTQ",
+                "4 / 3",
+                "Layer-by-layer reconstruction using a small calibration set and second-order (Hessian) error correction",
+                "GPU inference where a one-time calibration pass is acceptable"
+              ],
+              [
+                "AWQ",
+                "4",
+                "Finds the ~1% of weight channels tied to large activation magnitudes and scales them to survive rounding",
+                "GPU inference, generally faster to quantize than GPTQ"
+              ],
+              [
+                "GGUF K-quants / NF4",
+                "2–8 (mixed)",
+                "Per-block scales tuned for CPU/edge kernels (K-quants) or a float-aware 4-bit grid (NF4, used in QLoRA)",
+                "CPU/laptop inference (GGUF) or memory-efficient fine-tuning (NF4)"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "db2e9207-42e0-4828-ad72-a3276f67ed58",
+          "kind": "example",
+          "title": "Worked Example: Fitting 70B on One GPU",
+          "body": "Take a 70B model and walk it through three precisions.",
+          "bullets": [
+            "FP16: ~140GB of weights — needs multi-GPU just to load, before any KV cache",
+            "INT8 (~1 byte/parameter): ~70GB — fits on a single 80GB A100, roughly 2x less memory traffic per token",
+            "INT4 via GPTQ or AWQ (~0.5 byte/parameter plus small per-group scale overhead): ~35–40GB — fits on a single 48GB GPU, or a 24GB consumer card with partial offload",
+            "Quality cost at 4-bit with a calibration-aware method is typically a small, often sub-1-point rise in perplexity on standard benchmarks — noticeable to evals, rarely obvious in casual use"
+          ],
+          "symbol": "square.stack.3d.up.fill",
+          "table": null
+        },
+        {
+          "id": "7d24fabf-0ac2-4caa-85c7-c7d6e379aa3a",
+          "kind": "concept",
+          "title": "Where It Bites: Outliers and the Accuracy Cliff",
+          "body": "Quantization error isn't evenly distributed, and it doesn't degrade gracefully once you push too far.",
+          "bullets": [
+            "A small number of activation channels carry disproportionately large values; quantizing their weights with the same scale as everything else wrecks exactly the channels the model relies on most",
+            "This is precisely the problem AWQ targets — protect the salient ~1% of channels, quantize the rest normally",
+            "Below about 3 bits, quality typically falls off a cliff rather than degrading smoothly — it's a real inflection point, not just 'a bit worse'",
+            "Quantizing the KV cache (not just weights) is a separate, newer lever — it cuts the other big memory cost at long context, but errors there compound across every attention step"
+          ],
+          "symbol": "exclamationmark.shield.fill",
+          "table": null
+        },
+        {
+          "id": "9c1e60c2-2ca2-45e6-90d5-94e6d1b381d1",
+          "kind": "problem",
+          "title": "When Not to Reach for It",
+          "body": "Quantization is not free, and it's the wrong first move in some situations.",
+          "bullets": [
+            "If the bottleneck is compute, not memory bandwidth — e.g. very small batch sizes on a GPU with spare HBM — a lower-precision kernel may not even be faster without the right hardware support",
+            "Some hardware lacks fast INT4 matmul kernels, so the 'savings' show up in memory but not in latency",
+            "Fine-tuning a quantized model directly is unreliable; QLoRA instead trains small adapter weights in higher precision on top of frozen quantized weights",
+            "For tasks sensitive to precise numerical reasoning, always re-run your own eval suite after quantizing — generic perplexity numbers don't guarantee your specific task is unaffected"
+          ],
+          "symbol": "hand.raised.fill",
+          "table": null
+        },
+        {
+          "id": "6544fa22-72a5-4a12-bf67-7d1ce6a3bc38",
+          "kind": "takeaways",
+          "title": "Key Takeaways",
+          "body": null,
+          "bullets": [
+            "Quantization trades a small, controllable amount of accuracy for large cuts in memory and memory-bandwidth use — often 2x at 8-bit, ~4x at 4-bit",
+            "The formula is simple (scale + round), but quality depends entirely on calibration: per-group scales and protecting outlier channels (AWQ) or Hessian-guided reconstruction (GPTQ)",
+            "Quality doesn't degrade smoothly — there's a real cliff below roughly 3 bits",
+            "GGUF is a file format for edge/CPU inference, not a competing algorithm to GPTQ/AWQ",
+            "Always validate on your own task after quantizing; aggregate benchmarks can hide task-specific regressions"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "a5bac63b-8e50-4eab-9e43-5097f5df3c69",
+            "prompt": "LLM inference speed is most often bottlenecked by which resource?",
+            "options": [
+              "Network bandwidth between the client and server",
+              "Memory bandwidth — how fast weights move from memory to the compute units",
+              "Disk I/O when loading the model checkpoint",
+              "The number of CPU cores available"
+            ],
+            "correctIndex": 1,
+            "explanation": "For most batch sizes, the GPU's compute units sit idle waiting on weights to stream in from HBM. Shrinking each weight's bit width directly reduces that bandwidth demand, which is why quantization speeds up inference even without faster math."
+          },
+          {
+            "id": "4ff81bee-c425-42b3-8496-578f6ef46f00",
+            "prompt": "What specific problem does AWQ's 'activation-aware' scaling solve that naive uniform rounding doesn't?",
+            "options": [
+              "It compresses the model to fewer total parameters",
+              "It speeds up training rather than inference",
+              "It protects the small set of weight channels tied to large activation magnitudes, which naive rounding damages disproportionately",
+              "It removes the need for any calibration data at all"
+            ],
+            "correctIndex": 2,
+            "explanation": "A small fraction of channels carry outsized activation values. Rounding their weights with the same coarse scale as everything else introduces large errors exactly where the model is most sensitive — AWQ identifies and protects those channels instead."
+          },
+          {
+            "id": "719ad809-10d3-4b17-a371-c93897c15529",
+            "prompt": "Roughly how does model memory footprint change going from FP16 to INT4 quantization?",
+            "options": [
+              "No real change — only inference speed improves",
+              "About a 4x reduction (16 bits per weight down to ~4 bits)",
+              "About a 50x reduction",
+              "It increases, because scale factors add overhead"
+            ],
+            "correctIndex": 1,
+            "explanation": "16 bits per weight down to 4 bits is a 4x reduction in raw storage; small per-group scale factors add modest overhead on top, so the real-world savings are slightly less than a clean 4x but still close to it."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "1acee0d7-5dbb-49f0-8c87-866fd36d2d1f",
+          "title": "GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers",
+          "url": "https://arxiv.org/abs/2210.17323"
+        },
+        {
+          "id": "55f875b0-205c-44a6-9729-908ac6956e57",
+          "title": "AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration",
+          "url": "https://arxiv.org/abs/2306.00978"
+        }
+      ],
+      "id": "18f22d7c-9fcd-4d3c-a34b-44cb710aed63",
+      "publishedDate": "2026-12-04T12:45:51Z"
+    },
+    {
       "title": "MCP Elicitation: When a Server Needs to Ask You Something",
       "subtitle": "The primitive that lets a tool pause mid-task and request exactly the missing input, with a schema.",
       "category": "MCP",
@@ -11009,202 +11224,6 @@
           "url": "https://www.anthropic.com/research/components-of-agent-memory"
         }
       ]
-    },
-    {
-      "id": "5ba0ab57-3adf-471b-b3bf-02ea26b1ba55",
-      "title": "Context Engineering: Curating What the Model Sees",
-      "subtitle": "The context window is the real interface to an agent — and most of it is waste you're paying to process.",
-      "category": "AI Agents",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "context-engineering",
-        "agents",
-        "context-window",
-        "llms",
-        "prompt-engineering"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "tray.full.fill",
-      "summary": "Context engineering is the discipline of deciding exactly what enters an LLM's context window at each step — not just how a single prompt is phrased. Long-running agents live or die on four levers: writing context out to memory, selecting only what's relevant, compressing what's stale, and isolating context across sub-agents.",
-      "slides": [
-        {
-          "id": "e5dd761f-f89d-48a6-8964-18425b431494",
-          "kind": "cover",
-          "title": "The context window is the agent's whole world",
-          "body": "An agent doesn't know your codebase, your ticket history, or what happened three tool calls ago — it only knows what's currently sitting in its context window. Context engineering is the job of deciding what that is.",
-          "bullets": [
-            "Different from prompt engineering: it's not about wording one instruction, it's about curating an entire pipeline's inputs across many steps",
-            "Matters most for long-running agents, where context accumulates turn after turn, tool call after tool call"
-          ],
-          "symbol": "tray.full.fill",
-          "table": null
-        },
-        {
-          "id": "af9047ce-f84a-4a1b-985c-b3dd3bc1b899",
-          "kind": "problem",
-          "title": "More context isn't free — it's a budget you're always spending",
-          "body": "Every token in the window costs money, adds latency, and competes for the model's attention. Dumping in \"everything just in case\" is the default failure mode.",
-          "bullets": [
-            "Cost and latency scale with context length, even with prompt caching softening the cost side",
-            "Models reliably attend less to information buried in the middle of a long context than to what's near the start or end — the well-documented 'lost in the middle' effect",
-            "Irrelevant tool output or stale history doesn't just waste tokens — it actively distracts the model from the task-relevant parts",
-            "A 100-tool agent loop that never prunes its history eventually spends more tokens re-reading its own past than making progress"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "dabcea8b-dd58-4953-bf5a-5dc004edf211",
-          "kind": "concept",
-          "title": "Not prompt engineering — pipeline engineering",
-          "body": "Prompt engineering optimizes the wording of one instruction. Context engineering optimizes the entire set of things an agent sees before it generates that instruction's response.",
-          "bullets": [
-            "Scope: a single message vs. everything accumulated across a multi-step task — retrieved docs, tool results, prior turns, system instructions, scratchpad notes",
-            "A perfectly worded prompt still fails if the context around it is bloated, stale, or missing the one fact that mattered",
-            "Treats the context window as a scarce, curated resource rather than a dumping ground"
-          ],
-          "symbol": "square.stack.3d.down.forward.fill",
-          "table": null
-        },
-        {
-          "id": "119faf3b-aa65-4f5c-83ae-d95b7b46e4e9",
-          "kind": "solution",
-          "title": "Four levers: write, select, compress, isolate",
-          "body": "Nearly every context-engineering technique reduces to one of four moves applied to information the agent has or could have.",
-          "bullets": [
-            "Write — push information out of the live context into external memory (a scratchpad file, a notes field, a database row) so it persists without occupying tokens right now",
-            "Select — pull back in only what's relevant to the current step, via retrieval, search, or explicit tool calls, instead of carrying everything forward",
-            "Compress — summarize or truncate context that's no longer needed at full fidelity, trading detail for tokens",
-            "Isolate — hand a sub-task to a separate agent or sandbox with its own narrow context, so its intermediate mess never pollutes the parent's window"
-          ],
-          "symbol": "slider.horizontal.3",
-          "table": null
-        },
-        {
-          "id": "9a5d218e-d0a9-4eeb-97c9-0359feeb6d4e",
-          "kind": "comparison",
-          "title": "Picking the right lever for the job",
-          "body": "The four levers aren't interchangeable — each one fits a different kind of bloat.",
-          "bullets": [
-            "Select and Isolate are usually cheap to add early; Compress is the one most likely to silently lose information if applied too aggressively"
-          ],
-          "symbol": "chart.bar.fill",
-          "table": {
-            "headers": [
-              "Lever",
-              "Typical mechanism",
-              "Main risk"
-            ],
-            "rows": [
-              [
-                "Write",
-                "Scratchpad file, memory DB, structured notes",
-                "Stale or unread memory that never gets reloaded"
-              ],
-              [
-                "Select",
-                "RAG, vector/keyword search, explicit tool args",
-                "Missing a relevant fact the retriever ranked low"
-              ],
-              [
-                "Compress",
-                "Rolling summarization, truncation, tool-output elision",
-                "Losing a specific number or edge case in the summary"
-              ],
-              [
-                "Isolate",
-                "Sub-agents, sandboxed tool execution, parallel workers",
-                "Sub-agent lacks context the parent took for granted"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "3fa6ad38-e1fb-4079-aa47-f4b83f18f665",
-          "kind": "example",
-          "title": "Worked example: a coding agent fixing a bug across a large repo",
-          "body": "Two ways to hand the same task to a coding agent show the difference in practice.",
-          "bullets": [
-            "Naive approach: dump the whole repo or every file the agent 'might need' into context — tens of thousands of tokens before the agent reads the bug report",
-            "Engineered approach: select only the 5-10 files the error trace and a quick grep actually touch, write a running scratchpad of what's been tried and ruled out, and compress earlier failed attempts into one-line summaries once they're no longer actionable",
-            "When the fix requires a sub-task (e.g., 'check if any other call site has the same bug'), isolate that search in a sub-agent that returns a short list of findings instead of its entire exploration transcript",
-            "Net effect: the parent agent's context stays small and relevant turn after turn, instead of growing linearly with every tool call it has ever made"
-          ],
-          "symbol": "hammer.fill",
-          "table": null
-        },
-        {
-          "id": "f15673a4-8c72-47b7-a685-9ff610783525",
-          "kind": "problem",
-          "title": "Where context engineering goes wrong",
-          "body": "Each lever introduces its own failure mode, so none of them is a free win.",
-          "bullets": [
-            "Over-compressing: summarizing away the one specific number, error message, or filename the next step actually needed",
-            "Over-isolating: splitting work across sub-agents that end up re-discovering the same facts independently, burning more total tokens than one shared context would have",
-            "Under-selecting: a retrieval step that's too narrow silently drops the relevant fact, and the agent confidently proceeds without it — often worse than having too much context, since the failure is invisible",
-            "Write-without-read: logging great notes to a scratchpad or memory store that nothing downstream ever actually loads back in"
-          ],
-          "symbol": "xmark.octagon.fill",
-          "table": null
-        },
-        {
-          "id": "8e50c23a-0a51-4be4-b291-882b648f462c",
-          "kind": "takeaways",
-          "title": "Key takeaways",
-          "body": null,
-          "bullets": [
-            "Context engineering treats the context window as a scarce, curated resource across an entire task — not a single prompt to word well",
-            "Four levers cover most techniques: write (externalize), select (retrieve only what's needed), compress (summarize losslessly-ish), isolate (sandbox sub-tasks)",
-            "Every lever trades something away — compression risks losing detail, isolation risks losing shared context — so apply them deliberately, not by default",
-            "The goal isn't minimizing tokens for its own sake; it's maximizing the fraction of context that's actually relevant to the next decision"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "05f633c9-f8ee-4294-8974-d012f1ec0bdf",
-            "prompt": "How does context engineering differ from prompt engineering?",
-            "options": [
-              "They're the same thing with different names",
-              "Context engineering only applies to image models",
-              "Prompt engineering optimizes one instruction's wording; context engineering curates everything the model sees across a multi-step task",
-              "Context engineering means using the largest possible context window"
-            ],
-            "correctIndex": 2,
-            "explanation": "Prompt engineering is about wording a single instruction well. Context engineering is broader: deciding what retrieved docs, tool outputs, memory, and prior turns actually belong in the window at each step of a longer task."
-          },
-          {
-            "id": "7c800f35-c299-4957-8308-0eecd0a8a4e8",
-            "prompt": "An agent's context is growing huge because every sub-investigation it runs dumps its entire exploration transcript back into the main conversation. Which lever most directly fixes this?",
-            "options": [
-              "Write — save everything to a memory database instead",
-              "Isolate — run the sub-investigation in a separate agent/context that returns only a short summary of findings",
-              "Select — retrieve more documents to add context",
-              "There's no fix; more context is always better"
-            ],
-            "correctIndex": 1,
-            "explanation": "Isolation keeps a sub-task's messy intermediate work in its own context, so only the distilled result returns to the parent — exactly the problem described."
-          },
-          {
-            "id": "5c9365f5-f104-4302-a8c0-dd4c52ae930b",
-            "prompt": "What's the main risk of over-using the 'compress' lever (aggressive summarization)?",
-            "options": [
-              "It always makes the model slower",
-              "It can silently drop a specific detail — a number, error message, or edge case — that a later step actually needed",
-              "It only works on image inputs",
-              "It has no risk; summarization is always safe"
-            ],
-            "correctIndex": 1,
-            "explanation": "Summarization trades detail for brevity. If a later step needs an exact figure or specific string that got generalized away, the agent proceeds on an unknowingly incomplete picture."
-          }
-        ]
-      },
-      "references": [],
-      "publishedDate": "2026-11-26T18:46:17Z"
     }
   ]
 }
