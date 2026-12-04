@@ -1,6 +1,213 @@
 {
   "posts": [
     {
+      "title": "Mixture of Experts: Bigger Models Without Bigger Bills",
+      "subtitle": "Why DeepSeek-V3 has 671B parameters but costs about as much to run as a 37B dense model.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "mixture-of-experts",
+        "moe",
+        "sparse-models",
+        "llm-architecture",
+        "inference-optimization"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "arrow.triangle.branch",
+      "summary": "Mixture of Experts (MoE) replaces a model's dense feed-forward layer with many smaller expert networks and a router that activates only a few per token. That decouples total capacity from per-token compute, which is how models like Mixtral and DeepSeek-V3 reach hundreds of billions of parameters while running at the speed of a much smaller dense model.",
+      "body": null,
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Most of an MoE model's weights sit idle on every single token",
+          "body": "Mixture of Experts is the architecture behind nearly every frontier open-weight model released since 2023 — and it works by deliberately not using most of the network.",
+          "bullets": [],
+          "symbol": "arrow.triangle.branch",
+          "table": null,
+          "id": "1f0aaca6-3ce5-4c96-bbe8-5bbfdb6da46b"
+        },
+        {
+          "kind": "problem",
+          "title": "In a dense model, more capacity always means more compute",
+          "body": null,
+          "bullets": [
+            "A dense feed-forward layer runs every one of its parameters on every token — double the parameters and you double the FLOPs, the memory bandwidth, and the dollar cost per token",
+            "That lockstep between 'how much the model knows' and 'how much it costs to run' caps how large you can scale a dense model before serving it becomes uneconomical",
+            "But a model's knowledge is naturally specialized — code, biology, poetry, and arithmetic don't need the same neurons — so forcing every token through the exact same dense weights wastes capacity"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "77f1dffb-df62-4586-b1fc-16227b027e7b"
+        },
+        {
+          "kind": "concept",
+          "title": "MoE's fix: swap one big FFN for many small ones, and a router that picks a few",
+          "body": null,
+          "bullets": [
+            "Replace the dense feed-forward block with N smaller expert networks (each a full FFN) plus a lightweight router: a softmax over a small set of per-token logits, one per expert",
+            "The router keeps only the top-k highest-scoring experts for each token; just those k experts run — the other N-k never execute for that token",
+            "This splits the model into two separate numbers: total parameters (all N experts' weights, which set the model's knowledge capacity) and active parameters (only the k experts actually run, which set the per-token compute cost)"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted",
+          "table": null,
+          "id": "257860a0-1a76-41a6-8f39-23dafea6e8e2"
+        },
+        {
+          "kind": "architecture",
+          "title": "Real models add a twist: one expert that's always on",
+          "body": null,
+          "bullets": [
+            "Mixtral 8x7B: 8 experts per layer, router picks the top 2 for each token — 47B total parameters, about 13B active per token",
+            "DeepSeek-V3: 256 small, fine-grained routed experts plus 1 shared expert that runs on every token regardless of routing — 671B total parameters, 37B active per token",
+            "The always-on shared expert soaks up knowledge common to every token (grammar, formatting), so the routed experts are freed up to specialize more sharply instead of each re-learning the basics"
+          ],
+          "symbol": "cpu.fill",
+          "table": null,
+          "id": "81364af1-672e-41fe-a1bf-b872fc86e176"
+        },
+        {
+          "kind": "comparison",
+          "title": "Total parameters vs. the parameters that actually run",
+          "body": null,
+          "bullets": [],
+          "table": {
+            "headers": [
+              "Model",
+              "Total params",
+              "Active params/token",
+              "Routing"
+            ],
+            "rows": [
+              [
+                "Dense 70B model",
+                "70B",
+                "70B (all of it)",
+                "none — fully dense"
+              ],
+              [
+                "Mixtral 8x7B",
+                "47B",
+                "~13B",
+                "top-2 of 8 experts"
+              ],
+              [
+                "DeepSeek-V3",
+                "671B",
+                "37B",
+                "top-8 of 256 + 1 shared"
+              ],
+              [
+                "Switch Transformer (2021)",
+                "up to 1.6T",
+                "far smaller, per-token",
+                "top-1 routing"
+              ]
+            ]
+          },
+          "symbol": "chart.bar.doc.horizontal.fill",
+          "id": "042fe11d-de15-4f73-913a-a98c6b567273"
+        },
+        {
+          "kind": "example",
+          "title": "Walking one sentence through the router, token by token",
+          "body": "Illustrative routing for the sentence 'The mitochondria is the powerhouse of the cell' through a model with 64 experts, top-2 routing:",
+          "bullets": [
+            "'The', 'is', 'of' — common function words — route to the same pair of general-purpose experts almost every time; the router has learned they need no specialization",
+            "'mitochondria', 'powerhouse', 'cell' — content-bearing, biology-leaning tokens — route to a different pair that has specialized on science vocabulary during training",
+            "No one tells the router 'send biology words to the biology expert' — that specialization emerges purely from gradient descent minimizing next-token loss, with a load-balancing term keeping every expert used often enough to keep learning"
+          ],
+          "symbol": "text.magnifyingglass",
+          "table": null,
+          "id": "279a6f03-af0a-459e-a480-a347952b19d2"
+        },
+        {
+          "kind": "problem",
+          "title": "The catch: MoE trades compute cost for memory and networking cost",
+          "body": null,
+          "bullets": [
+            "Memory, not saved: every expert's weights must still be loaded wherever a token might need them — DeepSeek-V3 still needs enough VRAM/host memory for all 671B parameters, even though only 37B run per token",
+            "Load balancing is not automatic: without an auxiliary balancing loss, the router collapses onto a handful of favorite experts early in training and never learns to use the rest — wasting the capacity you paid for",
+            "All-to-all communication: in distributed serving, tokens must be shipped to whichever GPU holds their chosen expert and the results shipped back — this cross-GPU traffic, not FLOPs, is usually the real bottleneck at scale",
+            "Capacity overflow: each expert has a token budget per batch; when a popular expert is oversubscribed, the overflow tokens get dropped or rerouted, which can quietly hurt quality on exactly the inputs that expert was best at",
+            "When not to reach for it: small models, single-request low-latency serving where VRAM (not throughput) is the constraint, or teams without expert-parallel serving infrastructure — MoE wins at scale, not at small size"
+          ],
+          "symbol": "scalemass.fill",
+          "table": null,
+          "id": "028c0463-dfa8-4df4-9614-cc8b718e82f5"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The pattern to remember",
+          "body": null,
+          "bullets": [
+            "MoE decouples a model's knowledge capacity (total parameters) from its per-token cost (active parameters) by routing each token to only a handful of specialized experts",
+            "Every current frontier open-weight family — Mixtral, DeepSeek-V3, and others — uses some form of top-k routing plus a load-balancing loss to make that work in practice",
+            "The DeepSeek recipe of many fine-grained routed experts plus one always-on shared expert is the current best-practice pattern for squeezing more specialization out of the same active-parameter budget",
+            "The bill doesn't disappear — it moves from compute to memory footprint and inter-GPU communication, so evaluate MoE against your actual serving constraints, not just FLOPs"
+          ],
+          "symbol": "flag.checkered",
+          "table": null,
+          "id": "7475ea0f-bf7f-4afa-bbe4-e20601d4bc4d"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "In an MoE layer with 8 experts and top-2 routing, how many experts process a given token's feed-forward computation?",
+            "options": [
+              "1",
+              "2",
+              "4",
+              "8"
+            ],
+            "correctIndex": 1,
+            "explanation": "Top-2 routing means the router keeps only the 2 highest-scoring experts for each token; the other 6 never run for that token — that's the whole point of sparse activation.",
+            "id": "bd3a78b0-f462-4ee7-bde5-a89635174fb0"
+          },
+          {
+            "prompt": "DeepSeek-V3 has 671B total parameters but only 37B 'active' per token. What does 'active' mean here?",
+            "options": [
+              "The parameters that were updated most recently during training",
+              "The parameters belonging to the experts (plus the shared expert) that the router actually selected and ran for that specific token",
+              "The parameters stored in GPU memory versus on disk",
+              "The parameters used only during fine-tuning, not inference"
+            ],
+            "correctIndex": 1,
+            "explanation": "Active parameters are whatever the router chose to run for a given token: the always-on shared expert plus the top-8 routed experts it selected. The other ~634B parameters' worth of unselected experts sit in memory but don't execute.",
+            "id": "d8509a86-fb21-424d-a8b7-ff6a14a8babb"
+          },
+          {
+            "prompt": "Which cost does Mixture of Experts NOT reduce compared to a dense model of the same total parameter count?",
+            "options": [
+              "Per-token FLOPs",
+              "Memory required to hold all the model's weights",
+              "Dollar cost per token served, at scale",
+              "Latency per token at a fixed batch size"
+            ],
+            "correctIndex": 1,
+            "explanation": "MoE saves compute by only running a few experts per token, but every expert's weights still have to be held in memory somewhere the router can reach them — so memory footprint scales with total parameters, not active parameters.",
+            "id": "e630dd3e-cfec-435b-87e9-471ef05b962a"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity (Fedus, Zoph, Shazeer)",
+          "url": "https://arxiv.org/abs/2101.03961",
+          "id": "98da9047-4036-4074-83db-03f72d5bacc3"
+        },
+        {
+          "title": "Mixtral of Experts (Jiang et al., Mistral AI)",
+          "url": "https://arxiv.org/abs/2401.04088",
+          "id": "fc84d449-a43b-4b92-a296-9c9e99b61a2f"
+        }
+      ],
+      "id": "d0875d6f-fdf2-4a5f-ac78-ecb44a3620b1",
+      "publishedDate": "2026-12-04T00:47:06Z",
+      "heroImageURL": null
+    },
+    {
       "title": "Grouped-Query Attention: Fewer Heads, Almost Full Quality",
       "subtitle": "The attention trick that let Llama 2/3 70B and Mistral ship with a fraction of multi-head attention's KV cache.",
       "category": "LLMs",
@@ -10975,204 +11182,6 @@
       ],
       "id": "838d6265-dbfb-43db-94b2-6b1be8943291",
       "publishedDate": "2026-11-26T12:50:16Z"
-    },
-    {
-      "title": "KV Cache Quantization: Shrink Memory, Not the Model",
-      "subtitle": "Long-context serving is bottlenecked by the KV cache, not the weights — compressing it buys the context window back",
-      "category": "LLMs",
-      "difficulty": "Advanced",
-      "postKind": "concept",
-      "tags": [
-        "kv-cache",
-        "quantization",
-        "inference-optimization",
-        "llm-serving",
-        "long-context",
-        "memory"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "memorychip.fill",
-      "summary": "The KV cache stores every past token's key and value vectors so attention doesn't recompute them, but it grows with context length and concurrency until it dwarfs the model's own weights in memory. Quantizing it — INT8 or sub-4-bit instead of FP16, with separate scaling strategies for keys and values — can shrink that footprint 2-4x, letting approaches like KVQuant push a single GPU's usable context into the millions of tokens.",
-      "slides": [
-        {
-          "id": "bdcd24cf-88c3-436c-9481-c82020e3c159",
-          "kind": "cover",
-          "title": "The Cache Nobody Budgeted For",
-          "body": null,
-          "bullets": [
-            "Every token an LLM generates attends over all previous tokens' key and value vectors — so the model caches those vectors (the 'KV cache') instead of recomputing them every step",
-            "The KV cache's memory footprint scales with context length x batch size x model depth — at long contexts it can dwarf the memory the weights themselves take up",
-            "Quantizing the KV cache — storing those cached numbers in fewer bits — trades almost nothing for a large, direct memory win"
-          ],
-          "symbol": "memorychip.fill",
-          "table": null
-        },
-        {
-          "id": "142739c5-da03-4735-96ee-e545564b9059",
-          "kind": "problem",
-          "title": "Weights Are Fixed Size; the Cache Isn't",
-          "body": null,
-          "bullets": [
-            "A model's weights take a fixed amount of memory no matter what you ask it — a 7B model in FP16 is always about 14GB of weights",
-            "The KV cache grows with every token generated and with every concurrent request a server handles, so it's the part of memory usage that actually spirals at serving time",
-            "Weight quantization (shrinking the model itself) and KV cache quantization (shrinking what the model remembers about the conversation so far) solve different problems and are typically applied together, not interchangeably"
-          ],
-          "symbol": "chart.line.uptrend.xyaxis",
-          "table": null
-        },
-        {
-          "id": "d0d88968-b49a-4a43-b78c-9b57233f5f04",
-          "kind": "solution",
-          "title": "Quantize the Numbers That Don't Need Full Precision",
-          "body": null,
-          "bullets": [
-            "Instead of storing each cached key/value element as FP16 (2 bytes), store it as INT8 or INT4 (1 byte or half a byte) plus a small per-group scale factor used to reconstruct the approximate original value",
-            "The scale factor is usually computed per-channel or per small group rather than once for the whole tensor — key/value activations have outlier channels that a single global scale would clip or waste precision on",
-            "KVQuant (Hooper et al., 2024) reports sub-4-bit KV cache quantization with under 0.1 perplexity degradation on LLaMA models, by quantizing keys per-channel and values per-token and isolating outlier values into a separate higher-precision store"
-          ],
-          "symbol": "slider.horizontal.3",
-          "table": null
-        },
-        {
-          "id": "c2a760fb-d1d5-4806-8a15-714c58dabb28",
-          "kind": "architecture",
-          "title": "Keys and Values Don't Compress the Same Way",
-          "body": null,
-          "bullets": [
-            "Key vectors tend to have a few channels with consistently large magnitude across all tokens — quantizing per-channel (one scale per dimension, shared across tokens) handles this well",
-            "Value vectors vary more token-to-token rather than channel-to-channel — quantizing per-token (one scale per cached token) tends to work better for them",
-            "Using the same quantization scheme for both is a common shortcut that leaves accuracy on the table — this key/value asymmetry is the detail most naive implementations miss"
-          ],
-          "symbol": "arrow.left.arrow.right",
-          "table": null
-        },
-        {
-          "id": "41303e81-a7ae-48e0-8b58-ef4d2864a3cd",
-          "kind": "comparison",
-          "title": "What Lower Precision Buys, Byte for Byte",
-          "body": "Byte counts are definitional (precision x element), not a measured benchmark; KVQuant reports hitting the 4-bit end of this range with under 0.1 perplexity loss on LLaMA models by isolating outliers into a separate higher-precision store.",
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Precision",
-              "Bytes per cached value",
-              "Relative cache size vs FP16"
-            ],
-            "rows": [
-              [
-                "FP16 (baseline)",
-                "2 bytes",
-                "1x"
-              ],
-              [
-                "INT8",
-                "1 byte",
-                "~2x smaller"
-              ],
-              [
-                "INT4 (e.g. KVQuant)",
-                "0.5 bytes",
-                "~4x smaller"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "9aad84aa-9e67-4143-9f5b-1ead642c7ce5",
-          "kind": "example",
-          "title": "What 4x Smaller Actually Buys You",
-          "body": null,
-          "bullets": [
-            "Cutting KV cache bytes-per-token 4x means a server can hold roughly 4x the context length per request, or roughly 4x the concurrent requests, in the same GPU memory — whichever the workload needs more",
-            "KVQuant's headline claim: LLaMA-7B inference with a 10-million-token context length on a single A100-80GB GPU — a context length that would be impossible at FP16 KV cache on that hardware",
-            "This stacks with other serving tricks: PagedAttention solves KV cache fragmentation, continuous batching solves GPU utilization, and KV cache quantization solves raw cache size — production servers typically run all three together"
-          ],
-          "symbol": "arrow.up.left.and.arrow.down.right",
-          "table": null
-        },
-        {
-          "id": "61611a51-1a0f-4129-a2ea-500e029a3133",
-          "kind": "problem",
-          "title": "Where Quantizing the Cache Bites Back",
-          "body": null,
-          "bullets": [
-            "Going too aggressive (naive INT4 or lower, no outlier handling) measurably degrades long-context recall and multi-step reasoning before it shows up in simple perplexity numbers — perplexity alone can hide the damage",
-            "Per-channel or per-token scale factors add a dequantization step to every attention computation — a real, usually small, compute overhead traded for the memory win",
-            "If you're not memory-bound — short contexts, low concurrency, plenty of GPU headroom — KV cache quantization adds complexity and precision risk for a memory saving you don't need yet"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "1c6306b9-cb5b-4319-8784-1115295377bb",
-          "kind": "takeaways",
-          "title": "The Core Idea to Remember",
-          "body": null,
-          "bullets": [
-            "The KV cache, not the model weights, is usually what runs out of memory first at long context or high concurrency — that's the problem KV cache quantization targets",
-            "Keys and values compress asymmetrically: per-channel scaling suits keys' outlier channels, per-token scaling suits values' token-to-token variance",
-            "Sub-4-bit KV cache quantization with careful outlier handling has pushed single-GPU context lengths into the millions of tokens — a scale unreachable at FP16",
-            "It's a serving-layer lever independent of weight quantization — the two stack, they don't substitute for each other"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "bc5785e6-9062-4d21-b77f-fe6e86d55062",
-            "prompt": "What specifically does the KV cache store, and why does it exist?",
-            "options": [
-              "The model's weight matrices, kept in a faster-to-access format",
-              "Previously computed key and value vectors for every past token, so attention doesn't recompute them each step",
-              "A cache of the most frequent output tokens",
-              "A compressed copy of the training dataset"
-            ],
-            "correctIndex": 1,
-            "explanation": "Attention must compare the current token against every previous token's key and value vectors. Caching those vectors instead of recomputing them is what makes autoregressive generation fast — but it means memory grows with every generated token."
-          },
-          {
-            "id": "fae13465-569e-4a14-b0c7-bc451b295552",
-            "prompt": "Why do KV cache quantization schemes often use different scaling strategies for keys versus values?",
-            "options": [
-              "They don't — the same per-tensor scale works equally well for both",
-              "Keys tend to have consistent outlier channels across tokens (favoring per-channel scaling), while values vary more token-to-token (favoring per-token scaling)",
-              "Values are always stored in full precision regardless of the quantization scheme",
-              "Keys are quantized only during training, never during inference"
-            ],
-            "correctIndex": 1,
-            "explanation": "This asymmetry is a key finding behind approaches like KVQuant: treating keys and values identically leaves accuracy on the table, because their statistical patterns across tokens differ."
-          },
-          {
-            "id": "63d7283c-5a19-4e19-a08e-f2c6efad4d29",
-            "prompt": "A server never runs out of GPU memory at the context lengths and concurrency it actually serves. What does KV cache quantization offer it?",
-            "options": [
-              "A large, necessary memory win it should always apply",
-              "Added complexity and precision risk for a memory saving that workload doesn't currently need",
-              "Guaranteed faster token generation with no tradeoffs",
-              "A way to increase model accuracy beyond its base performance"
-            ],
-            "correctIndex": 1,
-            "explanation": "KV cache quantization is a lever for memory-bound serving. If a workload isn't memory-bound, the dequantization overhead and precision risk aren't worth taking on — it solves a specific bottleneck, not a universal one."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "75160990-2b54-4002-a119-a01e6deaa19c",
-          "title": "Attention Is All You Need (Vaswani et al., 2017)",
-          "url": "https://arxiv.org/abs/1706.03762"
-        },
-        {
-          "id": "75acf7c5-114f-4b61-9747-4f6444a9a20d",
-          "title": "KVQuant: Towards 10 Million Context Length LLM Inference with KV Cache Quantization (Hooper et al., 2024)",
-          "url": "https://arxiv.org/abs/2401.18079"
-        }
-      ],
-      "id": "677ecc56-09e4-4a5b-b169-4c0bf580075b",
-      "publishedDate": "2026-11-26T12:50:15Z"
     }
   ]
 }
