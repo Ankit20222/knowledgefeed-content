@@ -1,6 +1,185 @@
 {
   "posts": [
     {
+      "id": "68e7cc43-9c8f-48e1-8b9c-fb8597a95628",
+      "title": "LoRA: Fine-Tuning a 175B Model by Training 0.01% of It",
+      "subtitle": "Freeze the giant, train two tiny matrices, merge them back for free.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "lora",
+        "fine-tuning",
+        "llms",
+        "parameter-efficient",
+        "adapters"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "square.stack.3d.up.fill",
+      "summary": "LoRA freezes a pretrained model's weights and learns a tiny low-rank update instead, cutting GPT-3 175B's trainable parameters by 10,000x and GPU memory by 3x with no extra inference latency. The catch: it only works because most task adaptations turn out to need a low-rank update in the first place.",
+      "slides": [
+        {
+          "id": "cbdc9470-d44a-48a0-b7b4-79ac6a4b02a7",
+          "kind": "cover",
+          "title": "Why Retrain 175 Billion Numbers to Change a Few Behaviors?",
+          "body": "Full fine-tuning updates every weight in a model just to teach it one new task. LoRA (Low-Rank Adaptation), from Microsoft's 2021 paper, freezes the original weights entirely and learns a much smaller update next to them — then merges the two for a model that serves exactly as fast as before.",
+          "bullets": [],
+          "symbol": "square.stack.3d.up.fill",
+          "table": null
+        },
+        {
+          "id": "09f8bf27-8492-42c7-aa99-cb6d21593062",
+          "kind": "problem",
+          "title": "Full Fine-Tuning Doesn't Scale Past One Model, One Job",
+          "body": "At GPT-3 scale, retraining every parameter for every downstream task stops being a convenience problem and becomes an infrastructure problem.",
+          "bullets": [
+            "Each fully fine-tuned checkpoint of a 175B model is itself ~175B parameters — storing one per customer or task is prohibitively expensive",
+            "Adam optimizer state (gradients, momentum, variance) roughly triples the GPU memory needed during training versus just holding the weights",
+            "Switching a deployed model from one fine-tuned task to another means swapping out the entire weight file, not a small patch",
+            "Earlier parameter-efficient attempts (adapter layers, prefix tuning) cut trainable parameters but added extra layers the model has to run through at inference"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "a9f7e0e2-ba23-4ed8-ba03-bf66697c3ff5",
+          "kind": "solution",
+          "title": "Freeze W₀, Learn a Low-Rank Detour Around It",
+          "body": "For a frozen weight matrix W₀ (shape d×k), LoRA adds a trainable update ΔW = BA, where B is d×r and A is r×k, and r (the rank) is tiny — often 1 to 64. Only B and A are trained; W₀ never changes.",
+          "bullets": [
+            "The paper's bet: the weight change needed to adapt a model to a new task has a low 'intrinsic rank' — you don't need a full-rank update to capture it",
+            "At inference, LoRA computes W = W₀ + BA once and stores that single merged matrix — same shape as the original, so there's no added layer and no added latency",
+            "Switching tasks means subtracting one BA and adding another — a cheap operation compared to reloading a full model",
+            "A scaling factor α/r controls how much the update contributes, letting you tune rank and learning rate somewhat independently"
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null
+        },
+        {
+          "id": "a4032537-b677-4088-b275-5999967d7da4",
+          "kind": "comparison",
+          "title": "The GPT-3 175B Numbers, From the Paper",
+          "body": "Measured against full fine-tuning with the Adam optimizer on GPT-3 175B, LoRA's headline result is a 10,000x drop in trainable parameters and a 3x drop in GPU memory — with quality matching or beating full fine-tuning on RoBERTa, DeBERTa, GPT-2, and GPT-3 benchmarks.",
+          "bullets": [],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Approach",
+              "Trainable params",
+              "Inference latency"
+            ],
+            "rows": [
+              [
+                "Full fine-tuning",
+                "100% (~175B)",
+                "Baseline, no change"
+              ],
+              [
+                "Adapter layers",
+                "Small, but inserted inline",
+                "Added — extra layers run sequentially"
+              ],
+              [
+                "LoRA",
+                "As low as 0.01% of params",
+                "None — merged weights, same shape as W₀"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "6b734cc6-2600-40a6-8bb5-0b9069ab3e85",
+          "kind": "example",
+          "title": "One Frozen Backbone, Many Tiny Adapters",
+          "body": "Imagine a platform serving a 175B-parameter model to hundreds of customers, each wanting slightly different behavior.",
+          "bullets": [
+            "Instead of hosting hundreds of full 175B checkpoints, the platform keeps one frozen backbone in GPU memory",
+            "Each customer gets a LoRA adapter — just the B and A matrices — often small enough to fit in megabytes, not hundreds of gigabytes",
+            "Serving customer #1 means merging in their BA; serving customer #2 means swapping to theirs — no reload of the base model",
+            "The paper shows rank r as low as 1 or 2 is already enough for many GPT-3 tasks, meaning the adapter can be smaller still"
+          ],
+          "symbol": "person.3.fill",
+          "table": null
+        },
+        {
+          "id": "7d99698c-1c65-43ac-a7dc-86a022aaace2",
+          "kind": "concept",
+          "title": "Where Low-Rank Stops Being Enough",
+          "body": "LoRA's efficiency rests entirely on the assumption that the needed update is low-rank. That assumption can break.",
+          "bullets": [
+            "Teaching a model an entirely new domain or language — a large distribution shift — may need an update too complex for a low-rank approximation to capture well",
+            "LoRA doesn't shrink the base model's memory footprint — the frozen weights still have to be loaded in full precision for the forward pass (QLoRA, a later technique, adds quantization on top to address this)",
+            "Merging several task-specific LoRA adapters into one model for multi-task serving can cause them to interfere with each other if not combined carefully",
+            "Picking rank r is a real tradeoff: too low can underfit a genuinely complex task; too high erodes the parameter and memory savings that make LoRA worth using"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "ea7f2740-040e-4c0b-99be-0775a9d3d7e2",
+          "kind": "takeaways",
+          "title": "Small Matrices, Frozen Giant, Zero-Cost Merge",
+          "body": null,
+          "bullets": [
+            "LoRA trains two small matrices (B, A) instead of the whole model, cutting GPT-3 175B's trainable parameters by 10,000x and GPU memory by 3x",
+            "Because the update merges into the original weight shape, a LoRA-adapted model runs at the same inference speed as the base model — unlike adapter layers",
+            "It works because most task adaptations have low 'intrinsic rank' — not because low-rank updates are always sufficient",
+            "Use it to serve many task- or customer-specific variants off one frozen backbone; reach for full fine-tuning or continued pretraining when the task needs a genuinely large shift in what the model knows"
+          ],
+          "symbol": "flag.checkered",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "0a061d0d-f86f-44d7-87df-294732e44dd6",
+            "prompt": "Compared with fully fine-tuning GPT-3 175B with Adam, what does the LoRA paper report?",
+            "options": [
+              "10,000x fewer trainable parameters and 3x less GPU memory",
+              "3x fewer trainable parameters and 10,000x less GPU memory",
+              "No change in trainable parameters, only faster training",
+              "100x fewer trainable parameters and 2x more GPU memory"
+            ],
+            "correctIndex": 0,
+            "explanation": "The paper's headline figures are a 10,000x reduction in trainable parameters and a 3x reduction in GPU memory requirement versus full Adam fine-tuning of GPT-3 175B — while matching or beating full fine-tuning quality on several benchmarks."
+          },
+          {
+            "id": "22761441-f558-41c3-9a9b-940883cf3b0e",
+            "prompt": "Why does a LoRA-adapted model add no extra inference latency, unlike adapter-layer approaches?",
+            "options": [
+              "LoRA runs on specialized hardware that's inherently faster",
+              "LoRA skips the forward pass for frozen layers entirely",
+              "The low-rank update BA is merged into W₀ before serving, producing one matrix the same shape as the original — no new layer is inserted",
+              "LoRA only adapts the final output layer, which is cheap to recompute"
+            ],
+            "correctIndex": 2,
+            "explanation": "Because B is d×r and A is r×k, their product BA is d×k — exactly W₀'s shape. Computing W = W₀ + BA once and storing that single matrix means inference runs through the same architecture as the unmodified model, unlike adapter layers that run inline and add a sequential step."
+          },
+          {
+            "prompt": "When is LoRA most likely to underperform full fine-tuning?",
+            "options": [
+              "When adapting the model to a slightly different writing style",
+              "When the task needs a large distribution shift that isn't well captured by a low-rank weight update",
+              "When serving many customers from one base model",
+              "When GPU memory is the main constraint"
+            ],
+            "correctIndex": 1,
+            "explanation": "LoRA's savings depend on the assumption that the needed update has low 'intrinsic rank.' A task requiring the model to absorb a genuinely new domain or large behavioral shift may need an update too rich for a low-rank matrix to approximate well, which is where full fine-tuning or continued pretraining still has an edge.",
+            "id": "f0dd9f96-423e-462f-ab6f-8cb3af88d68b"
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "dc6f7b4d-8028-473e-a4c8-35fa2d8083dd",
+          "title": "LoRA: Low-Rank Adaptation of Large Language Models (Hu et al., 2021)",
+          "url": "https://arxiv.org/abs/2106.09685"
+        }
+      ],
+      "publishedDate": "2026-12-06T06:47:27Z"
+    },
+    {
       "id": "31e32404-f9e4-4615-af88-b6b39fdcc779",
       "title": "Waiting for Gödel: Self-Improving Agents Stall",
       "subtitle": "A rigorous test says agents that rewrite their own harness score higher — but don't get any better at rewriting.",
@@ -10865,193 +11044,6 @@
         ]
       },
       "references": []
-    },
-    {
-      "id": "7641fbc9-e92e-42e6-b7d4-ac13f69eb58a",
-      "title": "OS-Omni: One Benchmark, Six Operating Systems",
-      "subtitle": "Agents that ace Linux still stumble on iOS and macOS — and almost none were ever tested across all six at once.",
-      "category": "AI Innovations",
-      "difficulty": "Intermediate",
-      "postKind": "paper",
-      "tags": [
-        "benchmark",
-        "computer-use-agents",
-        "os-omni",
-        "agents",
-        "evaluation",
-        "cross-platform"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "macwindow",
-      "summary": "OS-Omni is a NeurIPS 2026 benchmark that tests computer-using agents across six real platforms — Windows, Ubuntu, macOS, iOS, Android, and Web — instead of the single-platform suites most agents are evaluated on today. Its first release ships 300 tasks, including 12 that require coordinating a desktop and a companion phone in the same workflow.",
-      "publishedDate": "2026-11-28T18:48:23Z",
-      "slides": [
-        {
-          "id": "619499d5-619d-4caf-96ed-0aebf674f77b",
-          "kind": "cover",
-          "title": "The Benchmark Nobody's Agent Was Built For",
-          "body": "OS-Omni (arXiv:2611.34232, NeurIPS 2026) is a live cross-platform benchmark for computer-using agents — the same agent, tested on six different operating systems in one suite.",
-          "bullets": [
-            "Built by the OS-Copilot team as a 'live' GUI benchmark: agents act inside real, running VMs, not static screenshots",
-            "Covers Windows, Ubuntu Linux, macOS, iOS, Android, and Web — most prior benchmarks (OSWorld, AndroidWorld) cover exactly one",
-            "First release (v1) ships 300 tasks and is explicitly versioned, so v2 and later waves can add harder tasks without invalidating old comparisons"
-          ],
-          "symbol": "macwindow",
-          "table": null
-        },
-        {
-          "id": "78a490f7-5c92-4d03-8780-2115d247f8a5",
-          "kind": "problem",
-          "title": "Every Agent Benchmark Lives on Its Own Island",
-          "body": "A computer-use agent that tops the leaderboard on a Linux desktop benchmark tells you almost nothing about whether it can use an iPhone.",
-          "bullets": [
-            "OSWorld, AndroidWorld, and similar suites each pick one platform and stop there — there's no shared task set to compare an agent's skill across operating systems",
-            "Real work rarely stays on one device: booking a trip might start in a browser and end with a confirmation text on a phone",
-            "Without a cross-platform suite, 'generalist computer-use agent' is a claim nobody can actually check"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "2234239d-6225-44c3-8336-e0f9712a6f50",
-          "kind": "solution",
-          "title": "300 Tasks, Seven Tracks, One Scoring Harness",
-          "body": "v1 splits 300 tasks across six single-platform tracks plus a cross-device track that forces agents to use two machines for one goal.",
-          "bullets": [
-            "48 tasks each for Android, iOS, Linux desktop, macOS, Windows, and Web (288 total)",
-            "12 cross-device tasks pair a desktop (6 Linux, 6 Windows) with a companion Android phone, all rated hard difficulty",
-            "180 of the 300 tasks run against self-built 'Open-series' mock apps (OpenBank, OpenShop, OpenTrip, OpenNote, OpenTwitter) — sandboxed clones instead of real production apps, so tasks are safe to run and reproducible",
-            "Every environment is a live VM the agent actually operates — clicking, typing, and navigating UI the same way a human would"
-          ],
-          "symbol": "square.grid.2x2.fill",
-          "table": null
-        },
-        {
-          "id": "4309727d-7c95-4681-a884-2407e4c4b91e",
-          "kind": "example",
-          "title": "A Task That Only Makes Sense Across Two Devices",
-          "body": "One of the 12 cross-device tasks: find a confirmation code on a Windows desktop email client, then enter it into an Android banking app to approve a transfer.",
-          "bullets": [
-            "The agent must operate the desktop VM and the phone VM as two separate environments, carrying information between them itself",
-            "Single-platform benchmarks can't express this task at all — it requires state to move between operating systems, not just between apps",
-            "This is the track where the generalist-vs-specialist gap is sharpest, since most agents were trained and tuned on one platform's UI conventions"
-          ],
-          "symbol": "arrow.left.arrow.right",
-          "table": null
-        },
-        {
-          "id": "7e332d31-8a71-41af-89d3-3259c77c4e18",
-          "kind": "comparison",
-          "title": "What OS-Omni Covers vs. Prior Benchmarks",
-          "body": null,
-          "bullets": [],
-          "symbol": null,
-          "table": {
-            "headers": [
-              "Benchmark",
-              "Platforms",
-              "Cross-device tasks"
-            ],
-            "rows": [
-              [
-                "OSWorld",
-                "Linux desktop only",
-                "No"
-              ],
-              [
-                "AndroidWorld",
-                "Android only",
-                "No"
-              ],
-              [
-                "OS-Omni v1",
-                "Windows, Ubuntu, macOS, iOS, Android, Web",
-                "Yes (12 tasks)"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "8be4849e-e98c-44a4-8986-757cfd521a50",
-          "kind": "problem",
-          "title": "Read the Leaderboard Carefully",
-          "body": "The benchmark is designed to resist the usual ways agent leaderboards get gamed.",
-          "bullets": [
-            "Results are reported per-platform, not as one blended score — a model that's great on Web and terrible on iOS can't hide behind an average",
-            "Because tasks ship in versioned 300-task waves, a score on v1 isn't comparable to a future score on v2 unless both are reported with their version number",
-            "The authors publish per-task pass/fail results (not just aggregate percentages), so you can check whether a model's win came from easy tasks or hard ones",
-            "Early secondary commentary suggests even strong agents trail human performance by a wide margin, especially on iOS and macOS — treat exact numbers from non-official sources skeptically until checked against the paper's own leaderboard"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "6053ed45-01d8-4196-b1d4-38d84c37b3ac",
-          "kind": "takeaways",
-          "title": "What to Remember",
-          "body": null,
-          "bullets": [
-            "OS-Omni is the first benchmark to test one agent across six real operating systems plus explicit cross-device workflows, instead of one platform at a time",
-            "180 of its 300 v1 tasks run on self-built 'Open-series' mock apps, trading some realism for safety and reproducibility",
-            "Per-platform (not blended) scoring and versioned task waves are built in specifically to stop leaderboard gaming",
-            "If you're evaluating a 'generalist' computer-use agent, a benchmark like this — not a single-platform score — is the right bar to hold it to"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "459f6c7e-3cbf-4cae-be42-bc2c749854bc",
-            "prompt": "What gap in prior computer-use benchmarks does OS-Omni specifically target?",
-            "options": [
-              "They don't use real VMs, only screenshots",
-              "Each one covers a single platform, so no suite tests one agent across multiple operating systems",
-              "They don't include any mobile tasks",
-              "They only test chatbot agents, not GUI agents"
-            ],
-            "correctIndex": 1,
-            "explanation": "Benchmarks like OSWorld (Linux desktop) and AndroidWorld (Android) each isolate one platform. OS-Omni's contribution is a shared task set spanning six platforms plus cross-device workflows, so 'generalist' claims can actually be checked."
-          },
-          {
-            "id": "c8276204-bef2-4b33-add0-60f6a91ce389",
-            "prompt": "Why does OS-Omni use self-built 'Open-series' mock apps for 180 of its 300 v1 tasks instead of real production apps?",
-            "options": [
-              "Mock apps are cheaper to host than real ones",
-              "It trades some realism for a sandboxed, reproducible environment that's safe to let an agent operate autonomously",
-              "Real apps don't have GUIs an agent can parse",
-              "The authors couldn't get API access to real apps"
-            ],
-            "correctIndex": 1,
-            "explanation": "Letting an autonomous agent click around a real banking or social app is risky and non-reproducible since the app changes over time. Mock clones like OpenBank and OpenShop give a stable, safe target while still exercising realistic UI workflows."
-          },
-          {
-            "id": "64f0b583-8730-4862-85c6-3135d6812c0a",
-            "prompt": "Why does OS-Omni score results per-platform rather than as one blended average?",
-            "options": [
-              "Blended averages are harder to compute",
-              "A single average would let a model that excels on one platform (e.g. Web) mask poor performance on another (e.g. iOS)",
-              "Per-platform scoring is required by NeurIPS submission rules",
-              "Because each platform uses a different scoring scale"
-            ],
-            "correctIndex": 1,
-            "explanation": "A blended score can hide a lopsided agent — strong on the platforms it was tuned for, weak elsewhere. Reporting per-platform results (and per-task pass/fail) forces that imbalance into the open."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "b7e21d6d-8e3c-41ea-9980-b8a8e73be99f",
-          "title": "OS-Omni: Benchmarking Generalist Computer-Using Agents on Long-Horizon Workflows Across Platforms (arXiv:2611.34232)",
-          "url": "https://arxiv.org/abs/2611.34232"
-        },
-        {
-          "id": "796233cf-a357-4b86-ae80-a12e90f1aa23",
-          "title": "OS-Copilot/OS-Omni GitHub repository",
-          "url": "https://github.com/OS-Copilot/OS-Omni"
-        }
-      ]
     }
   ]
 }
