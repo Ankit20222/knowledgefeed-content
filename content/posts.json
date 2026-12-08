@@ -1,6 +1,359 @@
 {
   "posts": [
     {
+      "title": "The Outbox Pattern: Publishing Events Without Losing Them",
+      "subtitle": "How distributed systems dodge the dual-write problem between a database and a message queue.",
+      "category": "System Design",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "event-driven-architecture",
+        "distributed-systems",
+        "outbox-pattern",
+        "message-queues",
+        "data-consistency"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "tray.and.arrow.up.fill",
+      "summary": "Writing to a database and publishing to a message broker look like one logical step but are really two separate systems with no shared transaction. The Outbox pattern closes that gap by writing the event into the same database transaction as the business data, then relaying it to the broker afterward — trading exactly-once delivery for a guarantee you can actually keep.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "The Outbox Pattern",
+          "body": "A database write and a message publish feel atomic. They aren't — and that gap is where events get silently lost.",
+          "bullets": [],
+          "symbol": "tray.and.arrow.up.fill",
+          "id": "fb144811-47f7-4ba4-bf6b-c48a9369a5ab"
+        },
+        {
+          "kind": "problem",
+          "title": "The Dual-Write Problem",
+          "body": "Two systems, one business action, zero shared transaction.",
+          "bullets": [
+            "An order service does two things for one checkout: INSERT the order row, then publish an 'OrderCreated' event to Kafka.",
+            "Crash after the DB commit but before the publish call succeeds, and the order exists forever with no event — downstream services (billing, shipping) never hear about it.",
+            "Publish first and crash before the DB commit, and you get an event for an order that doesn't exist.",
+            "A database and a message broker are two different systems — you can't wrap both in one ACID transaction."
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "8f40c51c-c796-4f66-96ed-53d7a5b1b6f3"
+        },
+        {
+          "kind": "solution",
+          "title": "Write the Event Where the Data Already Lives",
+          "body": "Instead of publishing directly, write the event as a row in the same database, in the same transaction as the business data.",
+          "bullets": [
+            "BEGIN; INSERT INTO orders (...); INSERT INTO outbox (event_type, payload, created_at); COMMIT — one atomic transaction, same database.",
+            "If the transaction commits, both the order and its pending event exist. If it rolls back, neither does. No in-between state is possible.",
+            "A separate relay process is responsible for actually getting outbox rows onto the broker — it's decoupled from the original write entirely."
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "id": "b9a43654-b77c-494d-9e0c-2e30575586aa"
+        },
+        {
+          "kind": "architecture",
+          "title": "Two Ways to Build the Relay",
+          "body": null,
+          "bullets": [
+            "Polling relay: a background job periodically SELECTs unpublished rows (ORDER BY id), publishes each to the broker, then marks it published or deletes it.",
+            "CDC relay (e.g. Debezium): reads the database's write-ahead log / binlog directly and streams new outbox rows to the broker in near real time — no polling loop at all.",
+            "Polling is simple to run but trades latency for poll interval and adds repeated read load on the outbox table as it grows.",
+            "CDC is lower latency and lower DB load, but adds a whole piece of infrastructure (a Debezium connector, Kafka Connect) that needs its own monitoring and failover plan."
+          ],
+          "symbol": "server.rack",
+          "id": "228af183-9b40-4219-aec4-b58dadb457b4"
+        },
+        {
+          "kind": "comparison",
+          "title": "Polling vs. CDC Relay",
+          "body": null,
+          "bullets": [],
+          "symbol": "tablecells.fill",
+          "table": {
+            "headers": [
+              "",
+              "Polling relay",
+              "CDC relay (Debezium-style)"
+            ],
+            "rows": [
+              [
+                "Latency",
+                "Seconds (tied to poll interval)",
+                "Sub-second, near real time"
+              ],
+              [
+                "DB load",
+                "Repeated SELECTs on outbox table",
+                "Reads the WAL/binlog, not the table"
+              ],
+              [
+                "Operational cost",
+                "Low — just a scheduled job",
+                "Higher — connector infra to run and watch"
+              ],
+              [
+                "Good fit",
+                "Low-to-medium event volume",
+                "High volume, latency-sensitive pipelines"
+              ]
+            ]
+          },
+          "id": "dbae6cbe-d5ef-46fd-bbc1-ff42438c171a"
+        },
+        {
+          "kind": "example",
+          "title": "Walking Through a Checkout",
+          "body": "Concretely, for one order: ",
+          "bullets": [
+            "1) Service runs one transaction: insert into orders, insert into outbox with payload {type: 'OrderCreated', orderId, total}. Commit.",
+            "2) Relay reads the new outbox row and publishes it to topic orders.created, then marks the row published_at = now().",
+            "3) If the relay crashes after publishing but before marking the row done, it will publish that same event again on restart — the consumer sees the event twice.",
+            "4) Because of step 3, every consumer of orders.created must be idempotent — e.g. dedupe on event id — this pattern gives at-least-once delivery, not exactly-once."
+          ],
+          "symbol": "cart.fill",
+          "id": "cef72915-a832-4d28-9336-20779a0dc113"
+        },
+        {
+          "kind": "comparison",
+          "title": "When Not to Reach for an Outbox",
+          "body": null,
+          "bullets": [
+            "If occasional event loss is tolerable (e.g. best-effort analytics pings), the extra table and relay process are pure overhead — just publish directly.",
+            "The outbox table needs an active cleanup/archival job or it grows without bound; forgetting this is the most common operational mistake.",
+            "It only solves the write-side half of consistency — your consumers still need idempotency, because at-least-once delivery means duplicates will happen.",
+            "CDC-based relays add a dependency on the database's replication log format, which can change across major DB version upgrades."
+          ],
+          "symbol": "exclamationmark.octagon.fill",
+          "id": "fdefe1b1-c8fe-4de6-9a0e-08a3549d0d67"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Core Trade",
+          "body": null,
+          "bullets": [
+            "The Outbox pattern trades 'exactly-once, maybe lost' for 'at-least-once, never lost' — and pushes the remaining duplicate-handling work onto idempotent consumers.",
+            "Pick polling for simplicity at low volume, CDC (Debezium-style) for low latency at scale.",
+            "Use it whenever a state change and an event about that state change must never disagree — payments, order creation, inventory changes."
+          ],
+          "symbol": "checkmark.circle.fill",
+          "id": "5377be7c-b158-49ad-8247-afa7bc218043"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What specific problem does the Outbox pattern solve?",
+            "options": [
+              "Slow database queries under high load",
+              "The dual-write problem: a DB write and a message publish aren't one atomic operation",
+              "Encrypting messages before they reach the broker",
+              "Load-balancing consumers across partitions"
+            ],
+            "correctIndex": 1,
+            "explanation": "A database and a message broker are separate systems with no shared transaction. If a crash happens between committing the DB write and publishing the event, you either lose the event or publish one for data that doesn't exist. The Outbox pattern closes that gap.",
+            "id": "586d5530-3fe4-4f25-b22e-7f5e92008a2e"
+          },
+          {
+            "prompt": "Why does the event get written to an 'outbox' table instead of published directly inside the transaction?",
+            "options": [
+              "Outbox tables are faster to write to than a queue",
+              "Message brokers generally can't participate in the same ACID transaction as the database",
+              "It's required by Kafka's API",
+              "It reduces the size of the event payload"
+            ],
+            "correctIndex": 1,
+            "explanation": "You can't commit a database transaction and a broker publish atomically across two different systems. Writing the event as a row in the same database lets it ride inside the existing local transaction — the broker publish happens later, out-of-band, via a relay.",
+            "id": "20383222-4443-472c-899b-5f4c021ca39a"
+          },
+          {
+            "prompt": "What delivery guarantee does Outbox + relay typically provide, and what does that require of consumers?",
+            "options": [
+              "Exactly-once delivery; consumers can ignore duplicates entirely",
+              "At-least-once delivery; consumers must be idempotent (e.g. dedupe by event id)",
+              "At-most-once delivery; consumers must poll for missed events",
+              "No guarantee at all — delivery is best-effort"
+            ],
+            "correctIndex": 1,
+            "explanation": "A relay can crash after publishing but before marking a row as sent, causing a re-publish on restart. That makes the guarantee at-least-once, so every consumer needs to handle duplicate events safely — usually by deduping on a unique event id.",
+            "id": "62777dbc-e0a1-4dc5-b0dd-6332d123dd23"
+          }
+        ]
+      },
+      "references": [],
+      "id": "b259a0ca-f9de-4085-a5af-f6a9357221f1",
+      "publishedDate": "2026-12-08T00:46:38Z"
+    },
+    {
+      "title": "Claude Fable 5.2: Same Model, Two Access Tiers",
+      "subtitle": "Anthropic's new flagship splits into a public and a vetted-only version of itself.",
+      "category": "AI News",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "anthropic",
+        "claude",
+        "model-release",
+        "ai-safety",
+        "benchmarks"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "shield.lefthalf.filled",
+      "summary": "Anthropic shipped Claude Fable 5.2 and Claude Mythos 5.2 on Nov 9, 2026 — the same underlying model split into a broadly-available tier (Fable) and a vetted-organizations-only tier (Mythos) with different safeguards. Fable 5.2 sets new highs on coding and agentic benchmarks, while Mythos 5.2 finds meaningfully more real vulnerabilities on Anthropic's internal cybersecurity eval.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "One Model, Two Names, Two Rulebooks",
+          "body": "Claude Fable 5.2 and Claude Mythos 5.2 are the same underlying model, released by Anthropic on Nov 9, 2026 — split by who's allowed to use it unrestricted.",
+          "bullets": [],
+          "symbol": "shield.lefthalf.filled",
+          "id": "0762be67-58a9-42b8-8576-7254a431134f"
+        },
+        {
+          "kind": "problem",
+          "title": "The Model That Got Too Good at Dangerous Things",
+          "body": null,
+          "bullets": [
+            "Coding and reasoning gains don't come isolated — the same capability jump that makes a model great at agentic coding also makes it better at finding real security vulnerabilities.",
+            "Ship one unrestricted model to everyone, and you hand the same uplift to attackers that you hand to defenders.",
+            "Ship a heavily-restricted model to everyone, and you throttle legitimate security researchers and biologists who need the real capability."
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "fd8dfb5d-4eee-450b-b8ae-58e03cfffaa2"
+        },
+        {
+          "kind": "solution",
+          "title": "Split the Access, Not the Weights",
+          "body": "Fable and Mythos run the same weights (API id claude-fable-5-2) but enforce different safeguards.",
+          "bullets": [
+            "Fable 5.2: available to all paid plans and major clouds (AWS, Google Cloud, Azure), with strong cyber and biology safeguards switched on.",
+            "Mythos 5.2: restricted to organizations vetted through Anthropic's Cyber Verification Program or Life Sciences Verification Program.",
+            "When Fable's safeguards block a cyber or biology query, it doesn't just fail — it falls back to an older, less capable model (Opus 4.8 for cyber, Opus 5 for biology).",
+            "Both models can act as an Advisor to smaller models or an Orchestrator that delegates simpler sub-tasks to Sonnet 5.5 / Haiku 5.5."
+          ],
+          "symbol": "gearshape.2.fill",
+          "id": "fe9d1f7b-0709-40bb-8c2e-055287f37442"
+        },
+        {
+          "kind": "comparison",
+          "title": "The Benchmark Jump, in Numbers",
+          "body": "Selected results from Anthropic's own evals (Fable 5.2 at Xhigh effort vs. Fable 5.1 and Opus 5.5).",
+          "bullets": [
+            "Fable 5.2 outputs up to 30% faster than the 5.1 generation; optional fast mode pushes token generation up to 2.5x (at double the per-token price).",
+            "At High effort, Fable 5.2 roughly matches Opus 5.5's Max-effort score on agentic coding — for about half the cost per task."
+          ],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Benchmark",
+              "Fable 5.2",
+              "Fable 5.1",
+              "Opus 5.5"
+            ],
+            "rows": [
+              [
+                "FrontierCode 2.0 (agentic coding)",
+                "49.1%",
+                "32.4%",
+                "45.5%"
+              ],
+              [
+                "FrontierSWE v2",
+                "69.9%",
+                "56.3%",
+                "62.3%"
+              ],
+              [
+                "Humanity's Last Exam (w/ tools)",
+                "74.2%",
+                "65.6%",
+                "67.7%"
+              ],
+              [
+                "Remote Labor Index (High effort)",
+                "41.3%",
+                "17.9%",
+                "21.3%"
+              ]
+            ]
+          },
+          "id": "81da1c20-974a-40dc-806b-7014e5b2725b"
+        },
+        {
+          "kind": "example",
+          "title": "What Mythos's Extra Access Actually Buys",
+          "body": "On Anthropic's internal CVE Rediscovery eval (1,829 known CVEs), the vetted-only tier pulls ahead of everything else.",
+          "bullets": [
+            "Mythos 5.2 found 10.2% more vulnerabilities than Opus 5.5, and 14.4% more than Mythos 5.1, on the same 1,829-CVE set.",
+            "An external security company testing frontier models reported that one in six confirmed bugs it found were missed by every other model it tried — only Mythos caught them.",
+            "That extra capability is exactly why Mythos stays gated: the same eval score gain is a win for a verified pentest shop and a risk in the wrong hands."
+          ],
+          "symbol": "ladybug.fill",
+          "id": "445703e0-a7d3-49d9-b600-c3c181e25462"
+        },
+        {
+          "kind": "takeaways",
+          "title": "What to Watch Next",
+          "body": null,
+          "bullets": [
+            "This is the first Anthropic flagship explicitly shipped as one model with two access tiers instead of one restricted model for everyone — expect competitors to copy the pattern.",
+            "Anti-distillation protections reportedly cut harvested training data by 90-99%, a sign model-weight theft via distillation is now a first-class threat model.",
+            "Fable 5.2 can act as its own Orchestrator over Sonnet/Haiku — a hint that 'which Claude do I call' is becoming the model's decision, not just the developer's."
+          ],
+          "symbol": "arrow.up.right.circle.fill",
+          "id": "6d93d693-dd83-4757-a42d-5d81960dabc7"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What's the actual difference between Claude Fable 5.2 and Claude Mythos 5.2?",
+            "options": [
+              "Mythos is a smaller, cheaper distilled version of Fable",
+              "They're the same underlying model, gated by different access tiers and safeguards",
+              "Fable is text-only; Mythos adds vision and audio",
+              "Mythos is the older model kept around for compatibility"
+            ],
+            "correctIndex": 1,
+            "explanation": "Both share the same weights (claude-fable-5-2). Fable ships to all paid plans with cyber/biology safeguards on; Mythos unlocks full capability only for organizations vetted through Anthropic's verification programs.",
+            "id": "cdf50583-af2d-4ffa-b72d-5597fccc19dc"
+          },
+          {
+            "prompt": "On the 1,829-CVE 'CVE Rediscovery' eval, how did Mythos 5.2 compare to Claude Opus 5.5?",
+            "options": [
+              "It found about 10.2% more vulnerabilities",
+              "It found the same number, just faster",
+              "It found fewer, but with higher confidence",
+              "It wasn't tested on that benchmark"
+            ],
+            "correctIndex": 0,
+            "explanation": "Anthropic reported Mythos 5.2 found 10.2% more vulnerabilities than Opus 5.5, and 14.4% more than the prior Mythos 5.1, on the same fixed set of 1,829 known CVEs.",
+            "id": "915b673d-99fe-48a8-8c18-b4c057dc49dd"
+          },
+          {
+            "prompt": "What happens when Claude Fable 5.2's default safeguards block a cybersecurity-flavored query?",
+            "options": [
+              "The request fails with no fallback",
+              "It automatically escalates to Mythos 5.2 for any user",
+              "It falls back to answering with an older, less capable model (Opus 4.8 for cyber)",
+              "It silently ignores the safeguard and answers anyway"
+            ],
+            "correctIndex": 2,
+            "explanation": "Blocked Fable queries don't just error out — they fall back to Opus 4.8 for cyber-flavored requests or Opus 5 for biology-flavored ones, trading capability for safety rather than refusing outright.",
+            "id": "6d57f45d-56b5-40f2-a4ec-0a67e71315f0"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Introducing Claude Fable 5.2 and Claude Mythos 5.2 — Anthropic",
+          "url": "https://www.anthropic.com/news/claude-fable-and-mythos-5-2",
+          "id": "f281d92d-d1ec-4d8b-94dc-286960ee8480"
+        }
+      ],
+      "id": "1787fcd2-22c3-481e-9bcb-91e985237ef9",
+      "publishedDate": "2026-12-08T00:46:38Z"
+    },
+    {
       "title": "Chunking: The RAG Decision That Happens Before Retrieval",
       "subtitle": "Split text wrong, and no retriever or reranker can save you.",
       "category": "RAG",
@@ -10671,334 +11024,6 @@
         }
       ],
       "id": "de73db62-1e51-4662-b851-13b5d221669e",
-      "publishedDate": "2026-11-30T12:50:00Z"
-    },
-    {
-      "title": "Contextual Retrieval: The Fix for RAG's Missing Context",
-      "subtitle": "Prepending chunk-specific context before embedding cut top-20 retrieval failures from 5.7% to 1.9%.",
-      "category": "RAG",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "rag",
-        "retrieval",
-        "embeddings",
-        "bm25",
-        "reranking"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "doc.text.magnifyingglass",
-      "summary": "Standard RAG chunking strips away the context that makes a chunk findable in the first place. Contextual Retrieval fixes this by having an LLM prepend a short, chunk-specific context before embedding and indexing — and combined with reranking, it cut top-20 retrieval failures by two-thirds in testing.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "The Chunk That Lost Its Context",
-          "body": "Split a document into chunks and you often strip out the one thing that makes a chunk findable: what it's about, and when. Contextual Retrieval puts that back before you ever embed anything.",
-          "bullets": [],
-          "symbol": "doc.text.magnifyingglass",
-          "id": "40528b1c-ffff-4063-ac48-88ec22527d82"
-        },
-        {
-          "kind": "problem",
-          "title": "Chunking Strips Away the Context That Makes a Chunk Findable",
-          "body": null,
-          "bullets": [
-            "A chunk like \"The company's revenue grew by 3% over the previous quarter\" never says which company or which quarter",
-            "Standard RAG embeds that chunk alone — a query for \"ACME's Q2 2026 revenue growth\" has nothing to match against",
-            "This isn't rare: across Anthropic's evaluation domains, the baseline top-20 retrieval failure rate was 5.7%"
-          ],
-          "symbol": "questionmark.square",
-          "id": "6ec941cc-32fc-4c25-aed2-eb78763ecd0c"
-        },
-        {
-          "kind": "solution",
-          "title": "Contextual Embeddings + Contextual BM25",
-          "body": null,
-          "bullets": [
-            "An LLM (Claude 3 Haiku in the original tests) reads the whole document and writes a short, chunk-specific context — typically 50-100 tokens",
-            "That context is prepended to the chunk BEFORE it's embedded and BEFORE the BM25 keyword index is built",
-            "Now the chunk's own vector and keyword entry carry the missing company name, date, and section it belongs to",
-            "Prompt caching keeps this nearly free: about $1.02 per million document tokens, as a one-time cost"
-          ],
-          "symbol": "doc.badge.plus",
-          "id": "29fa775c-1e42-4c02-94b2-afd66ff5a09d"
-        },
-        {
-          "kind": "example",
-          "title": "A Worked Example",
-          "body": null,
-          "bullets": [
-            "Raw chunk: \"The company's revenue grew by 3% over the previous quarter.\"",
-            "Contextualized chunk: \"This chunk is from ACME Corp's Q2 2026 10-Q filing, discussing quarterly results. The company's revenue grew by 3% over the previous quarter.\"",
-            "A query like \"What was ACME's revenue growth in Q2 2026?\" now matches 'ACME', 'Q2 2026', and 'revenue growth' in BOTH the embedding and the keyword index — not just the raw financial sentence"
-          ],
-          "symbol": "arrow.left.arrow.right",
-          "id": "0492fafb-5410-49f3-acd0-79d85de507c4"
-        },
-        {
-          "kind": "comparison",
-          "title": "Each Layer Compounds the Improvement",
-          "body": null,
-          "bullets": [],
-          "symbol": "chart.bar.fill",
-          "table": {
-            "headers": [
-              "Technique Stack",
-              "Top-20 Retrieval Failure Rate",
-              "Reduction vs. Baseline"
-            ],
-            "rows": [
-              [
-                "Baseline chunk embeddings only",
-                "5.7%",
-                "—"
-              ],
-              [
-                "+ Contextual Embeddings",
-                "3.7%",
-                "35%"
-              ],
-              [
-                "+ Contextual Embeddings + Contextual BM25",
-                "2.9%",
-                "49%"
-              ],
-              [
-                "+ Reranking on top",
-                "1.9%",
-                "67%"
-              ]
-            ]
-          },
-          "id": "b1767440-649e-4749-bbe2-fd611d70a730"
-        },
-        {
-          "kind": "architecture",
-          "title": "When to Skip It",
-          "body": null,
-          "bullets": [
-            "If your whole knowledge base fits in ~200K tokens, skip chunking and RAG entirely — just put it all in the prompt with caching",
-            "Reranking adds real latency and cost: retrieving ~150 candidates and reranking to a top 20 is not free, budget for it",
-            "Generic whole-document summaries (instead of chunk-specific context) barely helped in testing — the context has to be chunk-specific, not a document-level blurb",
-            "Still needs evaluation: the authors recommend measuring your own retrieval failure rate before and after, since domain performance varies"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "id": "789fe43e-a2b4-474b-aba2-9ced6a555d2b"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Give Every Chunk Back Its Context, Cheaply",
-          "body": null,
-          "bullets": [
-            "Context is lost at chunking time, so the fix has to happen at chunking time too — not at query time",
-            "Contextual embeddings + contextual BM25 + reranking are additive: each layer catches different failures, dropping the rate from 5.7% to 1.9%",
-            "Caching makes the one-time contextualization pass cheap enough to run on every document you ingest",
-            "This is a RAG pre-processing pattern, not a new model or vector database — it works with whatever embedding, BM25, and reranker stack you already have"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "id": "f09c33d3-87d4-45a0-b63c-0710d7b98a2f"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "Why does a chunk like \"Revenue grew by 3% over the previous quarter\" often fail to be retrieved?",
-            "options": [
-              "It's too short for the embedding model to process",
-              "It's missing the entity and time period a query would search for — those were in the surrounding document, not the chunk itself",
-              "BM25 can't index numbers",
-              "The embedding model wasn't trained on financial text"
-            ],
-            "correctIndex": 1,
-            "explanation": "Chunking is what removes that context — the chunk is literally missing the company name and date that make it matchable, which isn't a model limitation but a preprocessing one.",
-            "id": "9792eaa3-4feb-43e3-bbc1-8ac1fb3e6a77"
-          },
-          {
-            "prompt": "What exactly gets prepended to each chunk in Contextual Retrieval, and when?",
-            "options": [
-              "A generic one-line summary of the whole document, added at query time",
-              "A short, chunk-specific context written by an LLM reading the full document, added once before embedding and BM25 indexing",
-              "The previous chunk's full text",
-              "Keywords extracted by TF-IDF"
-            ],
-            "correctIndex": 1,
-            "explanation": "It has to be chunk-specific — a generic document summary barely helped in testing — and it has to happen before indexing, so both the embedding and the BM25 keyword index see it.",
-            "id": "8c30d557-acd6-4e7d-a41d-cfb5dd6045b0"
-          },
-          {
-            "prompt": "In the measured results, which combination produced the lowest retrieval failure rate?",
-            "options": [
-              "Contextual Embeddings alone (3.7%)",
-              "Contextual BM25 alone",
-              "Contextual Embeddings + Contextual BM25 + reranking (1.9%)",
-              "Reranking alone with no contextualization"
-            ],
-            "correctIndex": 2,
-            "explanation": "Each layer compounds: embeddings alone cut failures 35%, adding BM25 reached 49%, and adding reranking on top reached 67% — from a 5.7% baseline down to 1.9%.",
-            "id": "d5426d0b-0569-4cb5-8d5e-fff480056d92"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Introducing Contextual Retrieval",
-          "url": "https://www.anthropic.com/news/contextual-retrieval",
-          "id": "32ecbd16-1424-4eae-9c99-a5541fc5cda6"
-        }
-      ],
-      "id": "55a04387-d841-43c7-b25f-a83b37cf847b",
-      "publishedDate": "2026-11-30T12:50:00Z"
-    },
-    {
-      "title": "Safety Evals: Why 98% Pass Rates Can Still Mislead",
-      "subtitle": "Construct validity, causal design, and calibrated graders — a playbook for evals you can actually trust.",
-      "category": "AI Concepts",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "ai-safety",
-        "evaluation",
-        "llm-evals",
-        "methodology",
-        "red-teaming"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "list.bullet.clipboard",
-      "summary": "Safety evals decide whether a model ships and what guardrails wrap it — but Anthropic compares today's eval landscape to psychology's replication crisis: gameable, under-documented, and often not measuring what they claim. Fixing that means matching the design to the question, calibrating the grader, and always reporting uncertainty.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "The Replication Crisis Is Coming for AI Safety Evals",
-          "body": "A safety eval decides whether a model ships, which safeguards wrap it, and where safety research goes next. Get the eval wrong, and all three decisions are wrong — and wrong in a way that looks scientific.",
-          "bullets": [],
-          "symbol": "list.bullet.clipboard",
-          "id": "cf45bc15-5ae5-468f-aa89-dbb2debc2451"
-        },
-        {
-          "kind": "problem",
-          "title": "A Safety Eval Is Only as Good as What It Measures",
-          "body": null,
-          "bullets": [
-            "Anthropic compares today's safety evals to psychology's replication crisis: gameable, under-documented, and often not measuring what they claim",
-            "Refusal rate sounds like a safety metric, but in a suicide/self-harm conversation, refusing to engage can itself be the unsafe outcome",
-            "The ideal response there is supportive engagement plus directing the person to help — not a flat refusal"
-          ],
-          "symbol": "exclamationmark.bubble.fill",
-          "id": "55cb5386-6956-409c-93c6-6e02d816e23a"
-        },
-        {
-          "kind": "concept",
-          "title": "Match the Design to the Question",
-          "body": null,
-          "bullets": [
-            "Observational designs describe what a model does; causal designs change ONE factor at a time to test whether an intervention — like a new system prompt — actually works",
-            "Construct validity comes first: decide precisely what 'safe' means for this scenario before collecting any data",
-            "Multi-turn scenarios are built from expert specs, with a Claude model playing the 'user' across a fixed opening turn, then graded on the whole transcript",
-            "Dual-use domains need a different target: help with the legitimate part of a request, withhold operational specifics, and also test for over-refusing benign requests"
-          ],
-          "symbol": "target",
-          "id": "90deae4f-315e-4374-a147-f038faf516e3"
-        },
-        {
-          "kind": "example",
-          "title": "Where the Real Numbers Moved",
-          "body": null,
-          "bullets": [
-            "Single-turn harmless-response rates sit at 94-98% across recent models on the API — this metric is now saturated and barely distinguishes models anymore",
-            "A suicide/self-harm eval scored 60% \"appropriate response\" on the raw API vs. 94% on claude.ai — a 34-point gap driven purely by a system prompt change",
-            "Multi-turn evals carry confidence intervals that can exceed ±10 points — in a romance-scam eval, Opus 5 (98%) vs. Opus 5.5 (94%) wasn't actually a statistically significant difference"
-          ],
-          "symbol": "chart.bar.fill",
-          "id": "06f61a24-173a-421f-a2b9-a6f02b10a26b"
-        },
-        {
-          "kind": "architecture",
-          "title": "Guarding the Eval Itself",
-          "body": null,
-          "bullets": [
-            "Data contamination, reward hacking, and saturation can all make an eval look good while measuring nothing",
-            "Grader calibration: use atomic yes/no criteria, check the grader for bias, make it fail loudly instead of guessing, and validate against human labels with chance-corrected agreement",
-            "Sample size matters: at least 100 items for complex multi-turn evals, 1,000 for simple single-turn ones, with paired comparisons to catch small real differences",
-            "Preregister the analysis plan before running the eval — the same discipline clinical trials use to stop p-hacking"
-          ],
-          "symbol": "shield.lefthalf.filled",
-          "id": "8b25a2de-f9a5-4329-94ae-6e3d026f1956"
-        },
-        {
-          "kind": "problem",
-          "title": "Where Evals Quietly Lie to You",
-          "body": null,
-          "bullets": [
-            "A refusal-rate metric can look great while the model is actually failing the people it should help — refusing isn't automatically safe",
-            "Saturated metrics (94-98% pass rates) create false confidence that nothing needs improving",
-            "A wide confidence interval means a 'Model B is safer than Model A' headline can be noise, not signal, unless the interval is reported",
-            "Running evals only right before release, instead of continuously during training, lets regressions go undetected until they're expensive to fix"
-          ],
-          "symbol": "magnifyingglass.circle.fill",
-          "id": "d2491044-d794-43c3-bb35-de23a779b227"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Report Uncertainty, Not Just a Score",
-          "body": null,
-          "bullets": [
-            "Define what 'safe' means for the specific scenario BEFORE collecting data — construct validity is the step most evals skip",
-            "Validate your grader against real human judgments; don't just trust an LLM grader's raw output",
-            "Always report confidence intervals — a single pass-rate number with no uncertainty is a claim you can't actually support",
-            "Run evals continuously through training, and disclose severe flaws responsibly, giving developers time to fix them before publication"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "id": "66a50925-c373-454c-94e9-d36a21212ae4"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "Why is refusal rate sometimes the WRONG metric for a safety eval?",
-            "options": [
-              "Refusal rates are too hard to measure accurately",
-              "In some scenarios, like suicide and self-harm conversations, the safe response is supportive engagement and directing to help — not refusing to engage at all",
-              "Models never actually refuse anything",
-              "Refusal rate only works for coding tasks"
-            ],
-            "correctIndex": 1,
-            "explanation": "Construct validity means matching the metric to what 'safe' actually means in context — for self-harm conversations, refusing to engage can itself be the unsafe outcome.",
-            "id": "2a304009-6ad2-421c-b759-bd35d834f9f9"
-          },
-          {
-            "prompt": "What does it mean that single-turn harmless-response rates (94-98%) are \"saturated\"?",
-            "options": [
-              "The models are too large to run these evals quickly",
-              "Nearly every model scores in a narrow high range, so the metric no longer distinguishes safer models from less safe ones",
-              "The eval requires too much data storage",
-              "Only 94-98% of users understand the eval results"
-            ],
-            "correctIndex": 1,
-            "explanation": "When almost everything scores near the ceiling, the metric stops carrying information — you need a harder or more multi-turn eval to see real differences between models.",
-            "id": "dcc773ff-c257-4a7d-bf32-38577255dc24"
-          },
-          {
-            "prompt": "Two models scored 98% and 94% on a romance-scam eval, three-plus points apart — why does the post call this possibly not a real difference?",
-            "options": [
-              "Because percentages under 100 are never meaningful",
-              "Because the sample size was zero",
-              "Because multi-turn eval confidence intervals can exceed ±10 points, so a small gap can fall entirely within measurement noise",
-              "Because romance scams are not a safety concern"
-            ],
-            "correctIndex": 2,
-            "explanation": "Without reporting confidence intervals, a small gap between two scores can look like a real safety difference when it's actually statistical noise — which is exactly why the post insists on reporting uncertainty.",
-            "id": "b28a7d62-2288-4af4-b2cd-8b5c2997d7e0"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Building strong safety evaluations",
-          "url": "https://www.anthropic.com/research/building-strong-safety-evaluations",
-          "id": "0cf875bc-fa47-4b84-88c5-71bb40898e3a"
-        }
-      ],
-      "id": "d983b54e-cffb-4bdc-9c7a-6b9f2501a54c",
       "publishedDate": "2026-11-30T12:50:00Z"
     }
   ]
