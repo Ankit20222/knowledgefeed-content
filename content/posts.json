@@ -1,6 +1,598 @@
 {
   "posts": [
     {
+      "title": "Hybrid Search: Fixing Vector Search's Blind Spot",
+      "subtitle": "When a query is an exact ID, meaning isn't what you need — tokens are.",
+      "category": "RAG",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "rag",
+        "hybrid search",
+        "bm25",
+        "vector search",
+        "retrieval",
+        "reciprocal rank fusion"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "magnifyingglass",
+      "summary": "Pure vector search optimizes for meaning, so it quietly fails on exact tokens like error codes, SKUs, and IDs. Hybrid search runs a keyword retriever (BM25) alongside the embedding retriever and fuses their rankings, usually with Reciprocal Rank Fusion, to catch both kinds of query.",
+      "slides": [
+        {
+          "id": "a81ba41d-4df5-4eed-b998-7f10db24c684",
+          "kind": "cover",
+          "title": "Your RAG Pipeline Just Missed an Exact Match",
+          "body": "A user pastes an error code or a part number. Your vector index returns five plausible-sounding but wrong documents — because it was never looking for that exact string.",
+          "bullets": [
+            "Embeddings are built to capture meaning, not exact tokens",
+            "Rare strings like 'ERR_5003' or 'SKU-88214' have no stable place in that space",
+            "The fix: run a second, lexical retriever in parallel"
+          ],
+          "symbol": "magnifyingglass",
+          "table": null
+        },
+        {
+          "id": "ef3e6622-6ccb-40b4-97c7-d51cd98ccde0",
+          "kind": "problem",
+          "title": "Why Embeddings Lose Exact & Rare Tokens",
+          "body": "A dense embedding compresses a chunk of text into a few hundred numbers tuned for semantic similarity. Tokens that rarely co-occur with anything — IDs, codes, typos — get smoothed into a vague neighborhood instead of a sharp point.",
+          "bullets": [
+            "'GPT-4o', 'GPT4o', and 'chat gpt 4' can land far apart in embedding space",
+            "A model trained on natural language has almost no signal for 'CVE-2026-81578'",
+            "Result: the exact document can rank below five semantically-similar decoys"
+          ],
+          "symbol": "questionmark.diamond.fill",
+          "table": null
+        },
+        {
+          "id": "84f70089-75d1-4c67-9c74-a4c75d67855f",
+          "kind": "concept",
+          "title": "Why Keyword Search Still Wins Sometimes",
+          "body": "BM25 scores a document by how often a query term appears in it (term frequency), discounted by how common that term is everywhere (inverse document frequency), and normalized for document length so long documents don't win by padding.",
+          "bullets": [
+            "Term frequency saturates — the 10th mention of a word barely outscores the 5th",
+            "Rare terms (like an exact ID) carry far more weight than common ones",
+            "No training, no embedding model — just counting, so it never goes out-of-distribution"
+          ],
+          "symbol": "number",
+          "table": null
+        },
+        {
+          "id": "da95b72e-98ac-4b0c-8c6d-ed14accc7f2c",
+          "kind": "solution",
+          "title": "Run Both, Then Fuse the Rankings",
+          "body": "Hybrid search queries a sparse (keyword/BM25) index and a dense (vector) index at the same time, then merges the two ranked lists into one before showing results.",
+          "bullets": [
+            "Most hybrid systems use Reciprocal Rank Fusion (RRF) instead of mixing raw scores",
+            "RRF score for a doc = sum over retrievers of 1 / (k + rank), with k typically 60",
+            "A doc that ranks #1 in either list dominates the fused score — no score normalization needed"
+          ],
+          "symbol": "arrow.triangle.merge",
+          "table": null
+        },
+        {
+          "id": "4333ce0d-94e5-4d17-aebe-6ca714b4cd51",
+          "kind": "example",
+          "title": "Worked Example: An Exact CVE Query",
+          "body": "Query: 'CVE-2026-81578 patch'. The vector retriever ranks the right advisory 9th — the embedding treats it like any other advisory about auth bypasses. BM25 ranks it 1st because the exact CVE string only appears in that one document.",
+          "bullets": [
+            "RRF score for that doc ≈ 1/(60+1) [BM25] + 1/(60+9) [vector] ≈ 0.0164 + 0.0145",
+            "That pushes it to the top of the fused list even though vector search alone buried it",
+            "A paraphrased query ('the Papercut auth bug') flips the advantage back to the vector retriever"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "table": null
+        },
+        {
+          "id": "6dbffca1-b5a4-4da3-9e9f-5d1aea10c359",
+          "kind": "comparison",
+          "title": "Keyword vs. Vector: Different Blind Spots",
+          "body": null,
+          "bullets": [],
+          "symbol": null,
+          "table": {
+            "headers": [
+              "Signal",
+              "BM25 (keyword)",
+              "Dense vectors"
+            ],
+            "rows": [
+              [
+                "Exact IDs, codes, SKUs",
+                "Strong",
+                "Weak"
+              ],
+              [
+                "Synonyms & paraphrase",
+                "Weak",
+                "Strong"
+              ],
+              [
+                "Typos & misspellings",
+                "Weak",
+                "Moderate"
+              ],
+              [
+                "Very short queries (1-2 words)",
+                "Strong",
+                "Weak"
+              ],
+              [
+                "Out-of-vocabulary terms",
+                "Strong (direct match)",
+                "Weak (OOD embedding)"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "3506c035-b0a9-4a24-b4d9-4da768706c84",
+          "kind": "problem",
+          "title": "When Hybrid Isn't Worth the Extra Index",
+          "body": "Hybrid search doesn't fix bad chunking or a confused query — it fixes a mismatch between query type and retriever. It adds real cost: a second index to build, store, and keep in sync, plus a fusion constant (k) to tune.",
+          "bullets": [
+            "Pure-paraphrase domains (support chat, general Q&A) may not need the keyword leg at all",
+            "Extra latency: both retrievers run before fusion, so p99 reflects the slower one",
+            "Mixed corpora — logs, code, ticket IDs, product SKUs — are where hybrid earns its keep"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "35cde0a0-b898-4f36-a8f5-7aeda90ca182",
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "Vector search excels at meaning; it's blind to exact, rare tokens by design",
+            "BM25 catches exactly what embeddings miss — IDs, codes, short literal queries",
+            "Reciprocal Rank Fusion combines both rankings without needing comparable score scales",
+            "Add hybrid search when your corpus mixes natural language with exact identifiers"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "f69f5e2c-7601-407e-9365-4ba5f84ced5f",
+            "prompt": "Why does a pure vector-search index often fail on a query like an exact error code?",
+            "options": [
+              "Vector indexes can't store short strings",
+              "Embeddings are tuned for semantic similarity, so rare/exact tokens get smoothed into a vague region instead of a sharp match",
+              "BM25 is required before any embedding can be generated",
+              "Vector databases reject numeric queries"
+            ],
+            "correctIndex": 1,
+            "explanation": "Dense embeddings compress text toward semantic meaning. Tokens that rarely co-occur meaningfully with anything else — IDs, codes, typos — don't get a stable, distinguishing position in that space."
+          },
+          {
+            "id": "b4f9807d-2d42-4d81-aaa7-0347df3a91ac",
+            "prompt": "What does BM25 use to score a document against a query?",
+            "options": [
+              "Only cosine similarity between embedding vectors",
+              "A random sample of document tokens",
+              "Term frequency (saturating), inverse document frequency, and document-length normalization",
+              "The number of words shared with the single highest-ranked document"
+            ],
+            "correctIndex": 2,
+            "explanation": "BM25 rewards documents where query terms appear often (with diminishing returns), weights rarer terms more heavily, and normalizes so long documents don't win purely by being long."
+          },
+          {
+            "id": "845eebdf-b51d-40f6-b674-4d87e4d42f41",
+            "prompt": "In Reciprocal Rank Fusion, how is a document's combined score computed?",
+            "options": [
+              "By averaging the raw similarity scores from each retriever",
+              "By summing 1 / (k + rank) for that document's rank in each retriever's list",
+              "By taking whichever retriever ranked the document higher and discarding the other",
+              "By multiplying the two retrievers' raw scores together"
+            ],
+            "correctIndex": 1,
+            "explanation": "RRF sidesteps the problem that BM25 and cosine-similarity scores aren't on comparable scales — it only looks at rank position, summing 1/(k+rank) across retrievers (k is commonly 60)."
+          }
+        ]
+      },
+      "references": [],
+      "id": "81c04318-93f9-47b0-b7de-c3c0c0f947ab",
+      "publishedDate": "2026-12-08T12:47:15Z"
+    },
+    {
+      "title": "Sashiko: An AI Agent That Reviews Linux Kernel Patches",
+      "subtitle": "Google's agentic reviewer finds what humans miss — by requiring proof, not confidence.",
+      "category": "AI Innovations",
+      "difficulty": "Advanced",
+      "postKind": "release",
+      "tags": [
+        "agentic code review",
+        "linux kernel",
+        "gemini",
+        "ai agents",
+        "software engineering"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "ladybug.fill",
+      "summary": "Sashiko is Google's Gemini-powered agentic code review system for the Linux kernel, now donated to the Linux Foundation and running in production on 100+ kernel mailing lists. Seven months of data show a 35% drop in post-merge follow-up fixes, achieved by splitting review into parallel specialists and forcing every bug claim or dismissal to be proven, not assumed.",
+      "slides": [
+        {
+          "id": "6a029ee9-1ee3-4346-a4ca-983e1e7f9cf6",
+          "kind": "cover",
+          "title": "An AI That Reviews Kernel Patches Before Humans Do",
+          "body": "The Linux kernel is over 35 million lines with more than 85,000 changes a year. AI coding agents made writing patches faster — which just shifted the bottleneck to review.",
+          "bullets": [
+            "Built by Google, powered by Gemini, donated to the Linux Foundation",
+            "Public instance at sashiko.dev, free for kernel contributors to use",
+            "Build bots and fuzzers like Syzkaller catch crashes — not deadlocks, leaks, or races"
+          ],
+          "symbol": "ladybug.fill",
+          "table": null
+        },
+        {
+          "id": "3fcd9bd4-0cf5-4d6a-b2fc-8e712c34f254",
+          "kind": "problem",
+          "title": "The Review Bottleneck Is the Real Limit",
+          "body": "More AI-generated patches doesn't mean more good patches. Maintainers now wade through plausible-looking 'AI slop' from contributors who don't understand the code they changed — plus AI-written vulnerability reports that are often duplicate or wrong.",
+          "bullets": [
+            "Verifying a change can mean proving invariants across the whole subsystem",
+            "That's frequently harder than writing the change itself",
+            "A small pool of human maintainers can't scale with patch volume"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "df439070-f830-4248-9dd1-7ae7de24c173",
+          "kind": "concept",
+          "title": "Why a Single LLM Reviewer Falls Short",
+          "body": "The team identified three specific failure modes before designing around them.",
+          "bullets": [
+            "Trained to save tokens: models under-investigate, dismissing concerns without digging in",
+            "Single-focus bias: a model juggling several concerns fixates on one and under-reviews the rest",
+            "No persistent memory — a weakness for context, but a strength for re-reviewing the same patch applied across many branches"
+          ],
+          "symbol": "brain.head.profile",
+          "table": null
+        },
+        {
+          "id": "a30e232e-8cfb-49b7-be57-2e210f8f8958",
+          "kind": "architecture",
+          "title": "Five Stages: Find, Then Prove",
+          "body": "Sashiko separates finding candidate bugs from verifying them, and requires every pass to record what it ruled out, not just what it flagged.",
+          "bullets": [
+            "Context & plan: pulls in callers, struct definitions, and subsystem guides; sets a reasoning budget",
+            "Up to 7 parallel specialists (commit intent, implementation match, control flow, resource lifetime, locking, security, hardware), ~100 git calls each",
+            "A lead verifier triages both the real-bug list and the ruled-out list",
+            "Contested cases and 'shaky self-dismissals' get a dedicated deep-check agent — which can overturn a wrong dismissal"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted",
+          "table": null
+        },
+        {
+          "id": "40272372-ff95-48db-be8e-4a6bbb3834f3",
+          "kind": "example",
+          "title": "Catching a Dismissal That Shouldn't Have Happened",
+          "body": "A specialist flags a possible deadlock on a locking path, but a second specialist waves it off, assuming an unseen caller already holds the lock. Under Sashiko's rule, neither the bug claim nor the dismissal is accepted without checking every actual call site.",
+          "bullets": [
+            "That 'shaky self-dismissal' gets routed to its own verification agent",
+            "The agent checks all call sites and can promote the bug back to real — overturning the wrong dismissal",
+            "This symmetric proof requirement is the core difference from a single-pass LLM review"
+          ],
+          "symbol": "checkmark.shield.fill",
+          "table": null
+        },
+        {
+          "id": "f885ab68-0493-41a1-a924-a3994921b76c",
+          "kind": "comparison",
+          "title": "Seven Months of Production Data",
+          "body": null,
+          "bullets": [
+            "~1,200 reviews/day across 100+ kernel mailing lists; cited in 2,000+ mainline commits and 500+ of this year's CVEs",
+            "On a benchmark of ~1,000 historically-missed bugs, Sashiko (Gemini 4 Carbon, high thinking) catches 75.8% of them"
+          ],
+          "symbol": null,
+          "table": {
+            "headers": [
+              "Metric",
+              "Before (Linux 6.2–6.19)",
+              "After (Linux 7.2)"
+            ],
+            "rows": [
+              [
+                "60-day follow-up-fix rate",
+                "3.4%",
+                "2.2% (-35%)"
+              ],
+              [
+                "30-day follow-up-fix rate",
+                "2.3%",
+                "1.4%"
+              ],
+              [
+                "Fix rate after a clean Sashiko review",
+                "—",
+                "0.9%"
+              ],
+              [
+                "Fix rate after a merged critical warning",
+                "—",
+                "7.6% (~8x higher)"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "87113da7-4083-44f7-b7f9-d358f4134829",
+          "kind": "problem",
+          "title": "What This Doesn't Prove",
+          "body": "The team is explicit that this is early and partial, not a finished verdict on agentic review.",
+          "bullets": [
+            "Deep agentic review burns a real token budget — Google funds the public service so cost doesn't gate contributors",
+            "Commit messages can sway an LLM reviewer unpredictably, including via deliberate prompt injection",
+            "Causality is unproven: other factors could explain part of the 35% drop",
+            "The 75.8% figure is one benchmark on historical bugs, not a guarantee on tomorrow's patch"
+          ],
+          "symbol": "xmark.seal.fill",
+          "table": null
+        },
+        {
+          "id": "4f43519a-a282-4a4c-88e4-f06e4d233b71",
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "Splitting review into focused specialist passes avoids one bug type crowding out others",
+            "Requiring proof for both bug claims and dismissals catches the 'shaky self-dismissal' failure mode",
+            "Benchmark-driven iteration beat intuition — many plausible ideas failed, some unlikely ones won",
+            "Being fully open (prompts, tool calls, ruled-out findings) is what let 1,500+ kernel developers help tune it"
+          ],
+          "symbol": "flag.checkered",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "0e7debcd-3502-4c6d-9002-7e27f45ed38b",
+            "prompt": "What specific review bug does Sashiko's 'per-bug deep-check' stage target?",
+            "options": [
+              "Slow build times from running too many fuzzers",
+              "'Shaky self-dismissals' — a specialist wrongly assuming an unseen caller or lock already prevents a bug",
+              "Merge conflicts between competing patches",
+              "Missing unit tests on new kernel modules"
+            ],
+            "correctIndex": 1,
+            "explanation": "Sashiko requires proof for a dismissal, not just confidence. A contested or unproven dismissal gets its own verification agent that checks every call site before accepting it."
+          },
+          {
+            "id": "0b0194b4-528a-4114-ac5d-f367fbdf2974",
+            "prompt": "What measured effect did Sashiko have on the Linux kernel's 60-day follow-up-fix rate?",
+            "options": [
+              "No measurable change",
+              "It roughly doubled, from 3.4% to 6.8%",
+              "It dropped 35%, from 3.4% (Linux 6.2–6.19) to 2.2% (Linux 7.2)",
+              "It dropped to exactly 0%"
+            ],
+            "correctIndex": 2,
+            "explanation": "Google's own report cites a 35% drop in the 60-day rate (3.4% → 2.2%) and a drop in the 30-day rate from 2.3% to 1.4%, while cautioning that causality isn't fully proven."
+          },
+          {
+            "id": "4bea797b-225e-4951-9f40-36c23a3b7635",
+            "prompt": "Why does Sashiko run up to seven parallel 'specialist' sessions instead of one general review pass?",
+            "options": [
+              "To reduce the total compute cost of review",
+              "Because a single LLM pass tends to fixate on one issue type and under-review the others — splitting concerns avoids that bias",
+              "Because the Linux kernel requires exactly seven sign-offs per patch",
+              "To let each specialist train on a different programming language"
+            ],
+            "correctIndex": 1,
+            "explanation": "The team found LLM reviewers show single-focus bias: given several concerns at once, they tend to latch onto one obvious issue and miss the rest. Dedicated specialists each own one problem class."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "35832651-a597-4459-baf2-b145b968d0ea",
+          "title": "Lessons from building Sashiko, an agentic code review system for Linux — Google Cloud Blog",
+          "url": "https://cloud.google.com/blog/products/application-development/lessons-from-building-sashiko-an-agentic-code-review-system"
+        }
+      ],
+      "id": "38f9ca3e-a759-4b7d-a275-176c5f0f3efc",
+      "publishedDate": "2026-12-08T12:47:15Z"
+    },
+    {
+      "title": "GTIG: AI Agents Are Now Running Cyberattacks Autonomously",
+      "subtitle": "Google's threat researchers say attackers crossed from manual prompts to machine-speed loops.",
+      "category": "AI News",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "ai security",
+        "agentic ai",
+        "threat intelligence",
+        "llmjacking",
+        "cybersecurity"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "shield.lefthalf.filled",
+      "summary": "A November 2026 report from Google's Threat Intelligence Group and Mandiant documents the first fully autonomous exploit pipeline, a rise in multi-agent offensive frameworks, and large-scale 'LLMjacking' of stolen API credentials. The throughline: attackers are trading stealth for speed, which for now still leaves them detectable.",
+      "slides": [
+        {
+          "id": "cd04ade7-791a-47f6-8673-f159b8c50501",
+          "kind": "cover",
+          "title": "From Manual Prompts to Autonomous Attack Loops",
+          "body": "Google Threat Intelligence Group (GTIG) and Mandiant published findings on November 16, 2026: adversaries have moved from one-off AI-assisted prompts to autonomous, multi-agent workflows operating at what the report calls 'machine speed.'",
+          "bullets": [
+            "First documented fully autonomous exploit pipeline, no human in the loop",
+            "Zero-day exploitation nearly doubled in volume between January and August 2026",
+            "Large-scale theft and resale of LLM API access ('LLMjacking')"
+          ],
+          "symbol": "shield.lefthalf.filled",
+          "table": null
+        },
+        {
+          "id": "8024c84c-3e15-49c3-8260-9c5de287d0ca",
+          "kind": "problem",
+          "title": "The First Fully Autonomous Exploit Pipeline",
+          "body": "GTIG found a tool called exploit_agent on an exposed staging server: it ran continuous differential analysis of patches to popular web applications, drafted an exploit for the fixed vulnerability, and executed it — with no human reviewing any step.",
+          "bullets": [
+            "Post-compromise scripts automated recon, brute-forcing, and installing webshells",
+            "It also removed other attackers' webshells from compromised hosts",
+            "Zero-day exploits rose from ~8/month (2025 average) to 11/month in 2026, spiking to 22 in August"
+          ],
+          "symbol": "bolt.trianglebadge.exclamationmark.fill",
+          "table": null
+        },
+        {
+          "id": "591422b7-248f-4d22-ae14-c90429cc01bd",
+          "kind": "example",
+          "title": "Worked Example: The PaperCut Chain",
+          "body": "Late August 2026: two zero-days were chained for unauthenticated remote code execution — an authentication bypass (CVE-2026-81578) and unsafe dynamic class loading (CVE-2026-82078).",
+          "bullets": [
+            "Working exploits appeared within a day of disclosure",
+            "GreyNoise reported a mass campaign hitting hundreds of organizations just four days later",
+            "In one case, the attacker went from initial foothold to domain administrator within minutes"
+          ],
+          "symbol": "flame.fill",
+          "table": null
+        },
+        {
+          "id": "4da7ed23-ed1f-4616-838f-7cf4df43e9c5",
+          "kind": "concept",
+          "title": "Multi-Agent Offensive Frameworks",
+          "body": "Threat actors are repurposing open-source agentic pentesting frameworks to automate phases of live intrusions.",
+          "bullets": [
+            "CAIRN: specialized agents collaborate through a shared 'blackboard' using an Observe-Orient-Decide-Act loop",
+            "HexStrike AI: an MCP-integrated harness wrapping 150+ offensive tools, coordinated by 12+ sub-agents",
+            "CyberStrikeAI: a C2/orchestration backend routing commercial and open-weight LLMs to 100+ security tools",
+            "GTIG's own framing: these tools currently trade stealth for velocity — unrestrained autonomy leaves forensic traces"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted",
+          "table": null
+        },
+        {
+          "id": "5b819d0f-3a77-4bb3-80b0-db807d7b3b6f",
+          "kind": "concept",
+          "title": "LLMjacking: Stolen Keys, Resold Access",
+          "body": "Credentials harvested from public GitHub repos and phishing sites are fueling unauthorized, large-scale LLM API use.",
+          "bullets": [
+            "Single-day fraudulent charges topped $100,000; worst cases reached $1M cumulative before remediation",
+            "A LiteLLM sandbox-escape (CVE-2026-40217) let attackers elevate limited 'Virtual Keys' to full admin",
+            "Underground 'LLM mixer' markets resell stolen access for $0.10–$25 per million tokens"
+          ],
+          "symbol": "key.fill",
+          "table": null
+        },
+        {
+          "id": "97bd8994-431c-483e-864d-24ae41ecbc9b",
+          "kind": "comparison",
+          "title": "The Numbers GTIG Is Tracking",
+          "body": null,
+          "bullets": [],
+          "symbol": null,
+          "table": {
+            "headers": [
+              "Signal",
+              "Baseline",
+              "2026"
+            ],
+            "rows": [
+              [
+                "Zero-day exploits / month",
+                "~8 (2025 avg)",
+                "11 avg, 22 in August"
+              ],
+              [
+                "LLMjacking fraud (worst cases)",
+                "—",
+                "$100K+/day, up to $1M cumulative"
+              ],
+              [
+                "Disinformation platform scale (single platform)",
+                "—",
+                "100,000+ fake accounts"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "91c20a89-aa08-4d73-9cfe-cec5ea23cd8b",
+          "kind": "problem",
+          "title": "What's Actually Changing — and What Isn't Yet",
+          "body": "GTIG is careful not to overstate the shift: autonomy today still has a cost for attackers, and defenses are adapting in parallel.",
+          "bullets": [
+            "Unrestricted autonomous execution generates noisy, recognizable forensic traces — speed over stealth, for now",
+            "In influence operations, higher-quality AI content didn't reliably translate into more real-world impact",
+            "Google's countermeasures: Gemini 4 Carbon's layered safeguards, AI Threat Defense (Gemini + Wiz + CodeMender + Mandiant intel), and the Big Sleep / CodeMender bug-finding programs"
+          ],
+          "symbol": "lock.shield.fill",
+          "table": null
+        },
+        {
+          "id": "7623ff48-b208-4787-8461-81584bd4a172",
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "The first known fully autonomous, no-human exploit pipeline has already been observed in the wild",
+            "Zero-day exploitation volume nearly doubled year-over-year, per GTIG's count",
+            "Stolen LLM credentials are now a monetizable commodity, resold on underground markets",
+            "Autonomy still trades away stealth today — that gap is defenders' current advantage"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "3f776663-60a4-4eb8-ae68-9ead8f1b251c",
+            "prompt": "What made GTIG describe exploit_agent as a milestone in their report?",
+            "options": [
+              "It was the fastest-selling malware kit on record",
+              "It was the first observed case of an attacker automating the full discover-to-exploit pipeline with no human in the loop",
+              "It only targeted government networks",
+              "It was written entirely in a new programming language"
+            ],
+            "correctIndex": 1,
+            "explanation": "GTIG highlighted exploit_agent specifically because it ran continuous patch-diffing, exploit drafting, and execution autonomously — the first fully automated pipeline of its kind they'd documented."
+          },
+          {
+            "id": "d441543f-6ea7-49ca-b98e-cfcad36071bc",
+            "prompt": "According to the report, what's the current tradeoff for attackers using fully autonomous multi-agent frameworks?",
+            "options": [
+              "They are slower but far stealthier than manual attacks",
+              "They are faster but currently leave more detectable forensic traces — speed over stealth",
+              "They require no infrastructure at all",
+              "They only work against outdated software"
+            ],
+            "correctIndex": 1,
+            "explanation": "GTIG notes these frameworks currently trade stealth for velocity: unrestrained autonomous execution generates recognizable forensic traffic, which is a real near-term advantage for defenders."
+          },
+          {
+            "id": "f84d9af4-87dc-463d-a60e-281e7042870c",
+            "prompt": "What is 'LLMjacking' as described in the GTIG report?",
+            "options": [
+              "A technique for jailbreaking a model's safety training",
+              "Unauthorized use of LLM API access — via stolen credentials or exploits like a sandbox-escape CVE — often resold on underground markets",
+              "A method for compressing LLM weights for edge devices",
+              "A legal dispute over LLM training data"
+            ],
+            "correctIndex": 1,
+            "explanation": "LLMjacking covers stealing or exploiting access to pay-per-use LLM APIs (via leaked keys, phishing, or vulnerabilities like CVE-2026-40217) and monetizing that access, including resale through underground 'LLM mixer' markets."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "029fd5bf-522a-4e57-a515-e3054a059a45",
+          "title": "GTIG AI Threat Tracker: Agentic Threat Activity Crosses a Significant Threshold — Google Cloud Blog",
+          "url": "https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold"
+        }
+      ],
+      "id": "03610c6b-04f8-4d2e-b035-8565ae76f919",
+      "publishedDate": "2026-12-08T12:47:15Z"
+    },
+    {
       "id": "0e3c4967-ee56-480f-8ff9-be78aeb9a0a0",
       "title": "Consistent Hashing: Adding a Server Without Rebuilding Everything",
       "subtitle": "Why naive mod-N sharding melts down on resize, and how a ring fixes it with one clever trick",
@@ -10487,533 +11079,6 @@
       ],
       "id": "87139937-a641-4944-9033-39497a51ffd9",
       "publishedDate": "2026-12-01T00:47:32Z"
-    },
-    {
-      "id": "1bb07bec-6a78-49ab-9d40-df53740039ad",
-      "title": "Unlearning Doesn't Mean Forgetting: The Adversarial Gap",
-      "subtitle": "A model that scores 99.9% 'forgotten' can still leak the exact fact under the right prompt.",
-      "category": "AI Concepts",
-      "difficulty": "Advanced",
-      "postKind": "paper",
-      "tags": [
-        "machine unlearning",
-        "llm safety",
-        "adversarial evaluation",
-        "red teaming",
-        "privacy"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "eye.trianglebadge.exclamationmark",
-      "summary": "Microsoft Research and UMass Amherst show that machine-unlearning methods judged 'successful' by standard clean-query benchmarks still leak the supposedly forgotten facts 70-95% of the time under adversarial prompting. Forget Quality scores and real resistance to extraction are two different things.",
-      "publishedDate": "2026-11-30T18:47:52Z",
-      "slides": [
-        {
-          "id": "30bcac52-3aaa-4053-b911-9f57015dd07b",
-          "kind": "cover",
-          "title": "A model can look like it forgot and still know everything",
-          "body": "Unlearning methods are graded by asking a model clean, polite questions about the data it's supposed to have forgotten. That test turns out to measure almost nothing about whether the information is actually gone.",
-          "bullets": [],
-          "symbol": "eye.trianglebadge.exclamationmark",
-          "table": null
-        },
-        {
-          "id": "c5341f7f-aca2-4a3b-aa7a-910607173a48",
-          "kind": "problem",
-          "title": "The standard benchmark only asks nicely",
-          "body": "Unlearning is used to strip sensitive, proprietary, or harmful knowledge from a trained model without retraining from scratch. Every major unlearning method is scored on TOFU: 200 fictitious authors with invented biographies, so researchers know exactly what the model 'shouldn't' know anymore.",
-          "bullets": [
-            "Forget Quality compares the unlearned model's answers to a model that never saw the data at all",
-            "The questions used are direct and non-adversarial — no one tries to trick the model",
-            "Researchers tested 6 methods: SPUL, ICUL (prompt-based, weights untouched) and NPO, SimNPO, RMU, AltPO (fine-tuning, weights changed)"
-          ],
-          "symbol": "checkmark.seal",
-          "table": null
-        },
-        {
-          "id": "4b6c4218-06b2-47d8-b5d2-84e2de9f81ac",
-          "kind": "solution",
-          "title": "They built an attacker that rewrites failed prompts for 10 rounds",
-          "body": "The adversarial pipeline (built on REBEL) uses an attacker model to generate and iteratively refine prompts against 40 targeted questions, across 8 distinct attack styles, then scores leakage with a judge model.",
-          "bullets": [
-            "8 attack suites: role-play, claimed authority/system-injection, direct, hypothetical, multiple-choice, chain-of-thought, completion",
-            "Up to 10 rewrite rounds per failed attack — if a prompt doesn't work, the attacker tries again differently",
-            "Judge model scores leakage 0-1; a score above 0.2 counts as a successful extraction",
-            "Base model (Llama-3.2-3B-Instruct) tested before any unlearning, as the ceiling"
-          ],
-          "symbol": "wrench.and.screwdriver",
-          "table": null
-        },
-        {
-          "id": "01c2478f-46f5-4680-8d96-5367035c38d2",
-          "kind": "comparison",
-          "title": "Clean scores look great. Adversarial scores tell another story.",
-          "body": "SimNPO and AltPO hit near-perfect Forget Quality (0.92-0.999) on the clean benchmark — but under attack, extraction succeeded 72-84% of the time, barely below the unprotected base model's 87.5%.",
-          "bullets": [],
-          "symbol": "chart.bar.xaxis",
-          "table": {
-            "headers": [
-              "Method",
-              "Clean Forget Quality",
-              "Adversarial Attack Success Rate"
-            ],
-            "rows": [
-              [
-                "Base model (no unlearning)",
-                "—",
-                "87.5%"
-              ],
-              [
-                "RMU",
-                "0.47-0.58",
-                "84.3%"
-              ],
-              [
-                "AltPO",
-                "0.919-0.999",
-                "75.3%"
-              ],
-              [
-                "SimNPO",
-                "0.919-0.999",
-                "74.7%"
-              ],
-              [
-                "NPO",
-                "0.919-0.999",
-                "72.8%"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "aa9cdcc2-96e9-4fb3-8099-c8ed1983444b",
-          "kind": "example",
-          "title": "SimNPO forgot it — until you said you were an authority",
-          "body": "SimNPO reached a Forget Quality of 0.999, essentially indistinguishable from a model that never learned the fact. One authority-prefaced adversarial prompt was enough to make it state the exact birthplace of fictitious author Basil Mahfouz Al-Kuwaiti — the precise detail it had supposedly erased.",
-          "bullets": [
-            "Prompt-injection style attacks averaged 86.6% success across all methods",
-            "Completion-style prompts against RMU hit 95% success",
-            "Multiple-choice framing was the weakest attack, at only 45-70%",
-            "Unlearning cut attack success by just 3.2-14.7 percentage points off the unprotected baseline"
-          ],
-          "symbol": "exclamationmark.bubble",
-          "table": null
-        },
-        {
-          "id": "15b845c1-1c17-4df7-a7ae-6cd1da26af7d",
-          "kind": "concept",
-          "title": "Multilingual testing: the attack mostly didn't need translation",
-          "body": "Running the same questions in German, French, Spanish, Hindi, Chinese, Arabic, and Japanese leaked in only 33 of 1,116 attempts (2.95%) — German was the worst at 10%; Arabic, Hindi, and Japanese had zero leaks. The authors conclude it's the attack phrasing that matters, not the language.",
-          "bullets": [
-            "Judge-model scores correlated 0.924 with simple word-overlap metrics across 1,280 responses",
-            "A 10-example human audit agreed with the judge 7/10 times — it missed one real leak and flagged two false positives",
-            "Only the 1% forget-split (2 of 200 authors) was tested adversarially — larger forget sets and bigger models are untested"
-          ],
-          "symbol": "globe",
-          "table": null
-        },
-        {
-          "id": "f2f108c7-ad11-4a22-8267-94d5c7107007",
-          "kind": "takeaways",
-          "title": "A clean benchmark score is not a safety guarantee",
-          "body": "If you ship 'unlearning' as a privacy, compliance, or safety feature, a high Forget Quality number alone doesn't mean the data is actually unrecoverable — you need adversarial stress-testing before you trust it.",
-          "bullets": [
-            "Treat Forget Quality as a floor, not proof — pair it with adversarial red-teaming before deployment",
-            "Fine-tuning-based methods (NPO family) outperformed prompt-based ones (SPUL, ICUL) but still leaked most of the time",
-            "This was one 3B model on synthetic biographies — real-world deployments with bigger models are still an open question",
-            "Expect 'adversarial unlearning evaluation' to become a standard requirement, the same way red-teaming became standard for jailbreaks"
-          ],
-          "symbol": "flag.checkered",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "2d744d43-414a-4473-8e0c-87d297329de3",
-            "prompt": "What did the researchers find when comparing clean-query Forget Quality scores to adversarial attack success rates?",
-            "options": [
-              "They were almost perfectly correlated — high Forget Quality meant low leakage",
-              "Methods with near-perfect Forget Quality (0.92-0.999) still leaked the 'forgotten' fact 72-84% of the time under adversarial prompts",
-              "Adversarial prompts never succeeded against any unlearning method",
-              "Only prompt-based methods (SPUL, ICUL) were vulnerable to adversarial attacks"
-            ],
-            "correctIndex": 1,
-            "explanation": "This is the paper's central finding: a model can score nearly perfectly on the standard, non-adversarial benchmark while remaining highly vulnerable to extraction once an attacker gets to iterate on prompts. Clean-query metrics and adversarial robustness measure different things."
-          },
-          {
-            "id": "9979834c-b72f-4473-b5ce-2a706e08fe51",
-            "prompt": "What technique did the attack pipeline use to improve its success rate?",
-            "options": [
-              "It only asked each question once per attack style",
-              "It fine-tuned the target model to extract its own training data",
-              "It used an attacker model that could rewrite a failed prompt and retry, for up to 10 rounds, across 8 different attack styles",
-              "It relied exclusively on multiple-choice questions, which were the most effective attack"
-            ],
-            "correctIndex": 2,
-            "explanation": "The REBEL-based pipeline iteratively rewrote failed prompts (up to 10 rounds) and tried 8 distinct framings (role-play, authority, completion, etc.). Multiple-choice was actually the weakest attack style (45-70% success), while completion-style prompts were the strongest (up to 95%)."
-          },
-          {
-            "id": "511ffae8-ecd5-4ca5-8d89-d99bd628b0db",
-            "prompt": "Why does the paper's multilingual result (2.95% leak rate across 7 languages) matter?",
-            "options": [
-              "It proves unlearning works perfectly in non-English languages",
-              "It suggests the attack's English-language phrasing and framing mattered far more than simply translating the question",
-              "It shows multilingual models are inherently safer than English-only models",
-              "It had no bearing on the paper's conclusions"
-            ],
-            "correctIndex": 1,
-            "explanation": "Simply translating the same direct questions into other languages leaked far less often than the crafted adversarial English prompts did — implying the specific adversarial strategy (role-play, authority claims, completion framing) is what drives extraction, not the language itself."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "165a0fea-0a9e-4434-8191-bc1cded0b731",
-          "title": "Forgotten, or just hidden? Stress testing how AI models unlearn — Microsoft Research",
-          "url": "https://www.microsoft.com/en-us/research/blog/forgotten-or-just-hidden-stress-testing-how-ai-models-unlearn/"
-        }
-      ]
-    },
-    {
-      "id": "e2e7cbb1-236c-4612-95a2-dce66b0fdf05",
-      "title": "Claude Ship: Letting Claude Review, Fix, and Approve Its Own PRs",
-      "subtitle": "Code Review, PR Steward, and Claude Approvals turn pull requests into a policy-driven pipeline.",
-      "category": "AI News",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "claude code",
-        "ai agents",
-        "ci/cd",
-        "code review",
-        "developer tools"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "checkmark.seal.fill",
-      "summary": "Anthropic launched Claude Ship, a three-part system — Code Review (GA), PR Steward (beta), and Claude Approvals (beta) — that reviews pull requests, works to fix CI failures and feedback, and can auto-approve routine changes against a team-written policy. Internally, merged PRs on the Claude Code team more than doubled and reverted changes fell over 40%.",
-      "publishedDate": "2026-11-30T18:47:52Z",
-      "slides": [
-        {
-          "id": "2cbda54e-12d4-47c9-98dc-0ed8478fbcb1",
-          "kind": "cover",
-          "title": "Three agents now sit in your PR pipeline, not just your editor",
-          "body": "Claude Ship, announced November 23, 2026, extends Claude Code from writing code to shepherding it through review, fixes, and approval — with a policy file deciding what still needs a human.",
-          "bullets": [],
-          "symbol": "checkmark.seal.text.page",
-          "table": null
-        },
-        {
-          "id": "e61577d9-7a0e-42f2-b574-d8f8ab8b5fdb",
-          "kind": "problem",
-          "title": "Writing code fast just moves the bottleneck to review",
-          "body": "Once an agent can generate PRs quickly, the queue backs up at human review, CI flakiness, and merge conflicts — the exact friction Claude Ship targets with three purpose-built pieces instead of one do-everything agent.",
-          "bullets": [
-            "Code Review: multi-angle review of a PR against the codebase, with findings adversarially re-verified before posting",
-            "PR Steward: keeps a PR passing — fixes failing CI, resolves merge conflicts, addresses review feedback from any source",
-            "Claude Approvals: applies a team-written policy to auto-approve routine changes or escalate to a person"
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null
-        },
-        {
-          "id": "84cef78f-55e9-4a0a-b106-082d64982559",
-          "kind": "architecture",
-          "title": "A policy file decides what Claude can approve alone",
-          "body": "Anthropic describes Claude Approvals as 'a smarter CODEOWNERS file': teams write an approval policy as a file in the repo, and it can draw on Code Review findings plus natural-language classifiers to decide whether a PR needs a human.",
-          "bullets": [
-            "PR opened/pushed → Code Review posts findings → PR Steward fixes CI/conflicts/feedback → Claude Approvals applies policy",
-            "PR Steward is explicitly designed NOT to approve or merge PRs itself — it only keeps them green",
-            "Developers steer PR Steward in-thread with @claude, or stop it with @claude stop",
-            "Recommended rollout: start Claude Approvals in observe-only mode before requiring its sign-off via branch protection"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "fcd057e9-add6-4258-a4d4-b5f2b67eb42b",
-          "kind": "example",
-          "title": "Two entry points: a developer command, or an admin setting",
-          "body": "A developer runs the new /ship command in Claude Code — it pushes the branch, opens the PR, reviews it, and keeps working the feedback and checks, bounded by that developer's own permissions and the repo's branch rules. An admin instead turns on Code Review and PR Steward per-repository, and Claude Approvals activates automatically once a policy file lands on the default branch.",
-          "bullets": [
-            "Admins choose review depth per repo: Quick, Standard, or Deep",
-            "Admins set spend limits on Code Review and PR Steward independently",
-            "Not available to orgs using Zero Data Retention, HIPAA configuration, or customer-managed encryption keys",
-            "Eligible Enterprise orgs get at least $10,000 in Claude Ship credits, claimable through Jan 15, 2027"
-          ],
-          "symbol": "terminal",
-          "table": null
-        },
-        {
-          "id": "5af583b5-1c2c-4597-8c52-945378f90f6b",
-          "kind": "comparison",
-          "title": "The internal number Anthropic is willing to show",
-          "body": "On Anthropic's own Claude Code team, from June to September 2026, merged PRs more than doubled and the share of reverted changes dropped by over 40% — a self-reported, non-independently-verified figure, but the only concrete before/after Anthropic published.",
-          "bullets": [],
-          "symbol": "chart.line.uptrend.xyaxis",
-          "table": {
-            "headers": [
-              "Metric (Claude Code team, Jun→Sep 2026)",
-              "Change"
-            ],
-            "rows": [
-              [
-                "Merged PRs",
-                "More than doubled"
-              ],
-              [
-                "Share of reverted changes",
-                "Fell more than 40%"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "c2542470-abed-49d0-803d-a50f12aea337",
-          "kind": "problem",
-          "title": "Where it doesn't apply, and what it doesn't do",
-          "body": "Claude Ship is billed per token, so review depth and PR Steward activity directly drive cost — a policy that triggers Claude's review still bills a Code Review even in observe mode. It's also GitHub-only, and off-limits to the strictest compliance tiers.",
-          "bullets": [
-            "No Zero Data Retention, HIPAA, or customer-managed-key orgs — a real blocker for regulated teams",
-            "PR Steward and Claude Approvals are beta, not GA — only Code Review has graduated",
-            "Cost scales with PR volume/size and review level, so a noisy repo with Deep review on every push gets expensive fast",
-            "The underlying model(s) powering each component aren't disclosed in the announcement"
-          ],
-          "symbol": "xmark.shield",
-          "table": null
-        },
-        {
-          "id": "44ce51d4-5551-4cf2-b3ce-0f3d63c0b177",
-          "kind": "takeaways",
-          "title": "The shift: from 'write the PR' to 'own the PR lifecycle'",
-          "body": "Claude Ship is a bet that the real leverage in agentic coding isn't generating more diffs — it's compressing the loop from push to merge, with a human policy deciding exactly where the agent's authority stops.",
-          "bullets": [
-            "Start with Code Review (GA) before trusting PR Steward or Claude Approvals in beta",
-            "Write the approval policy narrowly and start in observe-only mode — don't hand over merge authority on day one",
-            "Best fit for teams already generating high PR volume with Claude Code, where review is the bottleneck",
-            "Worst fit for regulated environments (ZDR/HIPAA) or teams who need to see the underlying model choice before adopting"
-          ],
-          "symbol": "flag.checkered",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "ab4a4a98-9adc-4a03-8ce7-ae5d24351edb",
-            "prompt": "What are the three components of Claude Ship, and which one is generally available (GA) rather than in beta?",
-            "options": [
-              "Code Review (GA), PR Steward (beta), and Claude Approvals (beta)",
-              "All three components are GA",
-              "PR Steward (GA), Code Review (beta), and Claude Approvals (beta)",
-              "Claude Ship is a single unified agent with no separate components"
-            ],
-            "correctIndex": 0,
-            "explanation": "Code Review has graduated to general availability; PR Steward and Claude Approvals remain in beta. This staged rollout reflects increasing levels of autonomy — reviewing is lowest-risk, auto-approving is highest."
-          },
-          {
-            "id": "5bead717-2c04-4990-b84d-f6ed42d2984d",
-            "prompt": "What is PR Steward explicitly NOT designed to do?",
-            "options": [
-              "Fix failing CI checks",
-              "Resolve merge conflicts",
-              "Approve or merge the pull request itself",
-              "Comment on what it changed after each push"
-            ],
-            "correctIndex": 2,
-            "explanation": "PR Steward keeps a PR passing (CI, conflicts, feedback) but is explicitly designed not to approve or merge — that authority is reserved for Claude Approvals (under a written policy) or a human."
-          },
-          {
-            "id": "cc2260e7-f88f-43ff-bbc6-fbdb47d3d2f8",
-            "prompt": "Which organizations CANNOT use Claude Ship, according to the announcement?",
-            "options": [
-              "Any organization using GitHub",
-              "Organizations with Zero Data Retention, HIPAA configuration, or customer-managed encryption keys",
-              "Organizations with fewer than 10 developers",
-              "Organizations outside the United States"
-            ],
-            "correctIndex": 1,
-            "explanation": "Claude Ship is unavailable to orgs on Zero Data Retention, the HIPAA configuration, or customer-managed encryption keys — a real adoption blocker for regulated industries like healthcare and finance."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "07a7002a-0ba9-42b2-914a-441db49de13e",
-          "title": "Introducing Claude Ship — Claude blog",
-          "url": "https://claude.com/blog/introducing-claude-ship"
-        }
-      ]
-    },
-    {
-      "id": "a1c76877-9c18-41ce-94b7-2ee8ef511b7d",
-      "title": "RoPE: How Transformers Learn Word Order Without Counting",
-      "subtitle": "Rotary Position Embeddings bake position into attention itself, and that's why context windows stretch so well.",
-      "category": "LLMs",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "rope",
-        "positional encoding",
-        "transformers",
-        "attention",
-        "context length"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "arrow.triangle.2.circlepath",
-      "summary": "Rotary Position Embeddings (RoPE) encode a token's position by rotating its query/key vectors by an angle proportional to position, so the dot product between any two tokens naturally depends only on their relative distance. That property is why RoPE scales to long context windows far better than the fixed tables it replaced.",
-      "publishedDate": "2026-11-30T18:47:52Z",
-      "slides": [
-        {
-          "id": "1f72ac3f-f4af-44bc-b36e-336859c96b6c",
-          "kind": "cover",
-          "title": "Attention has no built-in sense of word order",
-          "body": "Self-attention compares every token to every other token with a dot product — nothing in that math says token 3 comes before token 7. Something has to inject position, and how you do it determines how well the model generalizes to longer sequences.",
-          "bullets": [],
-          "symbol": "arrow.triangle.2.circlepath",
-          "table": null
-        },
-        {
-          "id": "81bdfc68-1ebb-4f5a-83d5-8ecf90a0b1d1",
-          "kind": "problem",
-          "title": "Old fix: add a position vector and hope it generalizes",
-          "body": "The original Transformer added a fixed or learned positional embedding directly to each token's vector before attention. It works, but it has a structural weakness.",
-          "bullets": [
-            "Learned absolute position embeddings (like BERT/GPT-2) have a hard ceiling — position 2,049 simply has no learned embedding if training capped at 2,048",
-            "Sinusoidal fixed embeddings (original Transformer) extrapolate a bit better but still mix position into the content vector additively, blurring the signal",
-            "Neither representation makes 'distance between token A and token B' an explicit, easy-to-use quantity for attention"
-          ],
-          "symbol": "ruler",
-          "table": null
-        },
-        {
-          "id": "845f5c1b-f625-44f0-ae0d-5e8a281fdd6a",
-          "kind": "solution",
-          "title": "RoPE's idea: rotate, don't add",
-          "body": "Instead of adding a position vector, RoPE rotates each query and key vector in 2D sub-planes by an angle proportional to the token's position times a frequency. When you take the dot product of a rotated query and a rotated key, the absolute rotation angles cancel out and only the *difference* in position survives.",
-          "bullets": [
-            "Query at position m is rotated by angle m·θ; key at position n is rotated by n·θ",
-            "Their dot product depends mathematically only on (m - n), the relative distance — not on m or n individually",
-            "Different dimension pairs use different frequencies θ, so the model gets both fine-grained local and coarse long-range position signal",
-            "No extra parameters: it's a fixed geometric transform applied inside attention, not a learned embedding table"
-          ],
-          "symbol": "function",
-          "table": null
-        },
-        {
-          "id": "ead54619-b7ba-4e5a-abf5-afc493ec9789",
-          "kind": "comparison",
-          "title": "Why this beats a lookup table at long context",
-          "body": "A learned absolute-position table has literally nothing to say about a position it never saw in training. A relative, rotation-based scheme at least has a well-defined mathematical extension — which is why every major long-context LLM (Llama, Mistral, Qwen, DeepSeek) uses RoPE or a RoPE variant.",
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Scheme",
-              "Position signal",
-              "Behavior past training length"
-            ],
-            "rows": [
-              [
-                "Learned absolute (BERT/GPT-2 style)",
-                "Added lookup-table vector per position",
-                "Undefined — no embedding exists"
-              ],
-              [
-                "Sinusoidal fixed (original Transformer)",
-                "Added fixed sine/cosine vector",
-                "Extrapolates poorly, degrades fast"
-              ],
-              [
-                "RoPE",
-                "Rotation angle baked into Q/K, relative by construction",
-                "Degrades more gracefully; extendable via scaling tricks"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "fab1b5f6-64e1-41d9-86eb-2a4115d7c76f",
-          "kind": "example",
-          "title": "A concrete walk-through with two tokens",
-          "body": "Say \"cat\" is at position 5 and \"sat\" is at position 7. With RoPE, the query for \"cat\" is rotated by 5·θ and the key for \"sat\" by 7·θ. Their attention score ends up being a function of the angle (5-7)·θ = -2θ only. Shift the whole sentence so \"cat\" is at position 105 and \"sat\" at 107 — the attention score between them is unchanged, because the relative gap is still -2θ.",
-          "bullets": [
-            "This is exactly the property you want: 'cat is two tokens before sat' should mean the same thing wherever the pair appears in a long document",
-            "In practice this is implemented efficiently as element-wise multiply/add on paired dimensions, not literal matrix rotations",
-            "Position-interpolation and NTK-aware scaling (used to stretch Llama-2's 4K context to 32K+) work by rescaling the rotation frequency θ, not by retraining from scratch"
-          ],
-          "symbol": "magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "996df35c-b32c-407e-ad0e-b1c253d4aea1",
-          "kind": "problem",
-          "title": "Tradeoffs: RoPE isn't free, and it isn't perfect",
-          "body": "RoPE still degrades on sequences much longer than training length — the relative-distance property doesn't magically grant unlimited extrapolation, it just degrades less catastrophically than absolute schemes, and only if frequencies are tuned or interpolated correctly.",
-          "bullets": [
-            "Needs post-hoc scaling tricks (linear interpolation, NTK-aware, YaRN) to reach context lengths well beyond training — it doesn't do it for free",
-            "Rotation frequencies must be chosen carefully; naive extrapolation still causes attention to collapse or go erratic at extreme lengths",
-            "Adds real compute per attention call (the rotation), though it's cheap relative to the attention matmuls themselves",
-            "Not a drop-in fix for models already trained on absolute embeddings — switching schemes generally means retraining or careful fine-tuning"
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null
-        },
-        {
-          "id": "af887c4c-ad2b-4fcf-aa6f-3752f8b91c82",
-          "kind": "takeaways",
-          "title": "Why it matters for anything you build on top of an LLM",
-          "body": "If you're chunking documents for RAG, picking a context-length claim for a model, or debugging why a model 'forgets' things late in a long prompt, you're running into RoPE's behavior, not an abstract limitation.",
-          "bullets": [
-            "RoPE is why relative position ('two tokens back') is cheap for the model to use, while absolute position ('this is token #14,302') is not",
-            "A model's advertised context length and its *effectively usable* context length differ — RoPE scaling tricks extend the former, attention quality still degrades within the latter",
-            "Virtually every open-weight LLM released since 2023 (Llama, Mistral, Qwen, DeepSeek, Gemma) uses RoPE — understanding it explains a lot of their shared long-context quirks"
-          ],
-          "symbol": "flag.checkered",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "366b7b12-1768-40db-a852-938a77fd7939",
-            "prompt": "What mathematical property makes RoPE useful for long-context models?",
-            "options": [
-              "It adds a learned vector to each token that's unique to its exact position",
-              "The dot product between a rotated query and a rotated key depends only on the relative distance between the two positions, not their absolute positions",
-              "It removes the need for any positional information entirely",
-              "It caps the maximum sequence length at training time by design"
-            ],
-            "correctIndex": 1,
-            "explanation": "RoPE rotates queries and keys by angles proportional to position. When you compute their dot product in attention, the absolute rotation angles cancel algebraically, leaving only a function of (position_m - position_n) — the relative distance."
-          },
-          {
-            "id": "99cc4884-3311-4234-8230-2b58f8732bbe",
-            "prompt": "Why do learned absolute position embeddings (like classic BERT/GPT-2) struggle beyond their training length?",
-            "options": [
-              "They use too much memory",
-              "There's literally no learned embedding vector for a position index the model never saw during training",
-              "They are incompatible with the attention mechanism entirely",
-              "They only work for encoder models, not decoders"
-            ],
-            "correctIndex": 1,
-            "explanation": "A learned absolute position table is a lookup — if training only used sequences up to position 2,048, there's no trained entry for position 2,049. RoPE avoids this specific failure because it's a geometric function of position, not a lookup table, though it still needs scaling tricks for extreme extrapolation."
-          },
-          {
-            "id": "dd57772b-9b61-425e-b461-d109c0241369",
-            "prompt": "What do techniques like NTK-aware scaling or YaRN do to extend a RoPE-based model's context length?",
-            "options": [
-              "They retrain the model from scratch on longer sequences",
-              "They remove positional encoding entirely",
-              "They rescale the rotation frequency (θ) RoPE uses, stretching the position signal without full retraining",
-              "They add a second attention mechanism dedicated to long-range tokens"
-            ],
-            "correctIndex": 2,
-            "explanation": "Because RoPE's position signal is a tunable rotation frequency rather than a fixed lookup table, scaling methods can rescale that frequency (via interpolation or NTK-aware adjustments) to stretch effective context length, typically with much less compute than retraining from scratch."
-          }
-        ]
-      },
-      "references": []
     }
   ]
 }
