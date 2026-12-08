@@ -1,6 +1,179 @@
 {
   "posts": [
     {
+      "id": "0e3c4967-ee56-480f-8ff9-be78aeb9a0a0",
+      "title": "Consistent Hashing: Adding a Server Without Rebuilding Everything",
+      "subtitle": "Why naive mod-N sharding melts down on resize, and how a ring fixes it with one clever trick",
+      "category": "System Design",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "consistent hashing",
+        "distributed systems",
+        "sharding",
+        "load balancing",
+        "scalability",
+        "system design"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "arrow.triangle.2.circlepath",
+      "summary": "Naive hash(key) % N sharding reshuffles almost every key whenever a node joins or leaves, triggering a cache stampede or mass data migration. Consistent hashing places nodes and keys on a ring so that adding or removing a node only moves the keys owned by that one node — roughly 1/(N+1) of the keyspace instead of nearly all of it. Virtual nodes then flatten the uneven load a plain ring would otherwise produce.",
+      "publishedDate": "2026-12-08T06:45:37Z",
+      "slides": [
+        {
+          "id": "e61ead62-5d48-4efc-9c07-e40bd5209ef4",
+          "kind": "cover",
+          "title": "One Server Joins, Everything Else Shouldn't Move",
+          "body": "Every sharded cache, database, and CDN faces the same question: when you add or remove a node, how many keys have to move? Get the answer wrong and scaling out becomes an outage. Consistent hashing is the classic fix, invented for Akamai's CDN routing in 1997 and later popularized by Amazon's Dynamo paper.",
+          "bullets": [],
+          "symbol": "arrow.triangle.2.circlepath"
+        },
+        {
+          "id": "bdcd0baf-127c-4c47-ab94-c8ee938bfc48",
+          "kind": "problem",
+          "title": "Naive Sharding: hash(key) % N Breaks on Resize",
+          "bullets": [
+            "The obvious scheme: pick a node with node = hash(key) % N. Simple, and perfectly balanced — until N changes.",
+            "Add or remove one node and N changes for every lookup, so almost every key now maps to a different bucket, even though most nodes didn't actually change.",
+            "In a cache, that's a stampede: every client suddenly misses, and the origin database gets hit with the full traffic at once.",
+            "In a database, that's a mass migration: nearly the entire dataset has to be copied to new owners before the cluster is even consistent again."
+          ],
+          "symbol": "exclamationmark.triangle.fill"
+        },
+        {
+          "id": "e3638b81-a38a-4009-9eca-606be81862c6",
+          "kind": "solution",
+          "title": "Put Nodes and Keys on the Same Ring",
+          "bullets": [
+            "Hash both nodes and keys into the same numeric space (e.g. 0 to 2^32-1) and arrange that space as a circle.",
+            "Each node occupies one point on the ring. A key belongs to the first node you hit walking clockwise from the key's own hash position.",
+            "Removing a node only affects the keys between it and its predecessor — they fall through to the next node clockwise. Everyone else's ownership is untouched.",
+            "Adding a node only steals the keys between its new position and its predecessor from exactly one existing node — no global reshuffle."
+          ],
+          "symbol": "circle.dotted"
+        },
+        {
+          "id": "5293e83e-36f2-41c2-860a-8036e3c42312",
+          "kind": "concept",
+          "title": "The Catch: One Point Per Node Creates Hot Spots",
+          "bullets": [
+            "With only one ring position per physical node, random hash placement can give one node a huge arc and another a tiny sliver — load is lumpy, not even.",
+            "The fix: give each physical node many points on the ring ('virtual nodes'), each an independent hash of the node's ID plus a suffix (node-A#1, node-A#2, ...).",
+            "More virtual nodes per physical node means each node's total share is the sum of many small, scattered arcs — the law of large numbers smooths out the imbalance.",
+            "This also makes rebalancing finer-grained: when a node leaves, its many small arcs spread the incoming load across many other nodes instead of dumping it all on one neighbor."
+          ],
+          "symbol": "circle.grid.3x3.fill"
+        },
+        {
+          "id": "1c80909b-30f5-4bde-b0b9-c90ecd211f7b",
+          "kind": "comparison",
+          "title": "Naive Mod-N vs. Consistent Hashing, Adding One Node",
+          "table": {
+            "headers": [
+              "Scheme",
+              "Keys remapped when N -> N+1",
+              "Lookup needs global node count?"
+            ],
+            "rows": [
+              [
+                "hash(key) % N",
+                "~N/(N+1) of all keys (nearly all, for small N)",
+                "Yes — every client must know N"
+              ],
+              [
+                "Consistent hashing ring",
+                "~1/(N+1) of all keys (only the new node's arc)",
+                "No — only the ring's current members"
+              ]
+            ]
+          },
+          "bullets": [
+            "Going from 4 nodes to 5 under mod-N remaps about 80% of keys; the ring remaps only the ~20% that land in the new node's arc.",
+            "The gap widens as N grows: mod-N always disturbs the majority of keys on any resize, while the ring's disturbance keeps shrinking toward 1/(N+1)."
+          ],
+          "symbol": "tablecells"
+        },
+        {
+          "id": "1755d227-b782-486d-968b-e6cf1473c518",
+          "kind": "example",
+          "title": "Worked Example: 4 Nodes Become 5",
+          "body": "Say 1,000 keys are spread evenly across nodes A, B, C, D on a ring (250 keys each). A new node E is hashed onto the ring, landing in C's arc.",
+          "bullets": [
+            "Only the keys between C's predecessor and E's new position move — roughly 200 keys (1/5 of 1,000) transfer from C to E.",
+            "A, B, and D keep every key they already owned; they don't even need to know E exists until a lookup crosses into its arc.",
+            "Under mod-N, the same event changes `key % 4` to `key % 5` for most keys — on the order of 800 of the 1,000 keys would land on a different node, whether or not that node actually changed.",
+            "This is exactly the property Dynamo-style databases (Cassandra, Riak, DynamoDB's internal partitioning) and CDN request routing rely on to add capacity without a full rebalance."
+          ],
+          "symbol": "chart.bar.fill"
+        },
+        {
+          "id": "288e4d9d-04f6-4054-b241-58e63a069137",
+          "kind": "problem",
+          "title": "Where Consistent Hashing Still Falls Short",
+          "bullets": [
+            "Too few virtual nodes per physical node and the imbalance comes right back — the fix only works because many small arcs average out; a handful of large arcs don't.",
+            "It balances key count, not key popularity — a single viral key can still overload whichever node owns it, ring or no ring.",
+            "It doesn't help with range queries: adjacent keys on the ring are not adjacent in the original key space, so 'give me all keys between X and Y' still requires scanning every node.",
+            "Rebuilding the ring (bulk resharding, not incremental add/remove) still touches a large fraction of keys — the ring's advantage is specifically for one-at-a-time membership changes."
+          ],
+          "symbol": "xmark.octagon.fill"
+        },
+        {
+          "id": "49f6428a-f23a-46df-89cd-573ed047cd86",
+          "kind": "takeaways",
+          "title": "When the Ring Earns Its Keep",
+          "bullets": [
+            "Use consistent hashing whenever nodes join or leave independently and you can't afford to touch most of the data on every change: caches, sharded KV stores, CDN routing.",
+            "Always pair it with virtual nodes (many ring positions per physical node) — a plain one-point-per-node ring reintroduces the imbalance it was meant to fix.",
+            "It bounds churn to ~1/(N+1) of keys per membership change, not zero — some movement is inherent to rebalancing load fairly.",
+            "It does not solve hot-key skew or range queries — pick a different partitioning strategy (or add a layer on top) if those dominate your workload."
+          ],
+          "symbol": "checkmark.seal.fill"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "efbe6a2f-9304-4dfb-8d6a-85a15aec1357",
+            "prompt": "What's the core problem with plain hash(key) % N sharding when a node is added or removed?",
+            "options": [
+              "It's computationally too slow for real-time lookups",
+              "Changing N changes the result of the modulo for nearly every key, so almost all keys remap even though most nodes didn't change",
+              "It only works for keys that are integers",
+              "It requires a central coordinator to run"
+            ],
+            "correctIndex": 1,
+            "explanation": "Because every lookup depends on the current total node count N, changing N shifts the modulo result for the overwhelming majority of keys — triggering a cache stampede or mass data migration even though only one node's membership actually changed."
+          },
+          {
+            "id": "d54b8761-7c92-4863-9839-075ca3d62886",
+            "prompt": "Going from 4 nodes to 5 on a consistent hashing ring, roughly what fraction of keys move?",
+            "options": [
+              "About 80%",
+              "About 50%",
+              "About 20%",
+              "0%, nothing ever moves"
+            ],
+            "correctIndex": 2,
+            "explanation": "Only the keys that fall within the new node's arc move to it — on average 1/(N+1) of the keyspace, about 20% when N goes from 4 to 5. Every other node keeps exactly the keys it already had, unlike mod-N hashing which would reshuffle roughly 80% of all keys for the same change."
+          },
+          {
+            "id": "94895d26-cc68-440c-809d-7d8618dd987e",
+            "prompt": "Why do real systems give each physical node many 'virtual node' positions on the ring instead of just one?",
+            "options": [
+              "To reduce the memory needed to store the ring",
+              "To avoid needing a hash function at all",
+              "A single point per node can create large, uneven arcs (hot spots); many small scattered arcs per node average out to a much more even load",
+              "To make lookups require a global node count again"
+            ],
+            "correctIndex": 2,
+            "explanation": "With one ring position per node, random placement can hand one node a disproportionately large arc of the keyspace. Spreading each physical node across many virtual positions turns its total share into the sum of many small, randomly-sized arcs, which the law of large numbers smooths into a near-even distribution."
+          }
+        ]
+      },
+      "references": []
+    },
+    {
       "title": "The Outbox Pattern: Publishing Events Without Losing Them",
       "subtitle": "How distributed systems dodge the dual-write problem between a database and a message queue.",
       "category": "System Design",
@@ -10841,190 +11014,6 @@
         ]
       },
       "references": []
-    },
-    {
-      "title": "FlashProve: Proving Which Model Actually Answered You",
-      "subtitle": "Anthropic's zk-SNARK prototype proves an inference came from committed weights — at ~70-95x overhead, not millions-x.",
-      "category": "AI Innovations",
-      "difficulty": "Advanced",
-      "postKind": "paper",
-      "tags": [
-        "zero-knowledge-proofs",
-        "llm-inference",
-        "cryptography",
-        "model-verification",
-        "anthropic-research"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "checkmark.shield.fill",
-      "summary": "FlashProve is Anthropic's open-source prototype for proving, via zero-knowledge cryptography, that a specific committed set of model weights produced a specific reply. It closes the gap from ~1000s-x overhead in prior work to ~70-95x, making provable inference plausible for the first time — though it's still a research prototype with real limits.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "A Provable Receipt for Every LLM Answer",
-          "body": "You can't normally tell which model actually produced an API response. Anthropic's FlashProve prototype uses zero-knowledge proofs to make that verifiable — without revealing the model's weights.",
-          "bullets": [],
-          "symbol": "checkmark.shield.fill",
-          "id": "1d4189f7-0cef-4663-82ff-c096429e35da"
-        },
-        {
-          "kind": "problem",
-          "title": "You Can't Tell Which Model Really Answered",
-          "body": null,
-          "bullets": [
-            "An API routing layer could silently swap in a cheaper model and you'd have no way to know",
-            "Judging the output's quality doesn't reliably catch substitution — a weaker model can still sound plausible",
-            "Re-running the model yourself to check is too expensive for most users, auditors, or regulators",
-            "Trust, compute-pacing, compliance, and detecting server compromise all need a cryptographic receipt, not a vibe check"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "id": "d0c2f2d1-ef39-4e73-bd3c-593b0ebde63d"
-        },
-        {
-          "kind": "solution",
-          "title": "Commit to Weights Once, Then Prove Every Reply",
-          "body": "FlashProve splits the work into a one-time offline phase and a per-request online phase, built on a hash-based zk-SNARK construction.",
-          "bullets": [
-            "Offline: publish a short cryptographic commitment (~6.5MB) that fixes one exact set of weights without revealing them",
-            "That single commitment covers roughly 16 million future requests",
-            "Online: for each prompt + output, generate a proof that THOSE committed weights produced THOSE exact tokens",
-            "Proving cost scales with Llama 4 Maverick's ~17B active experts, not its full ~400B stored mixture-of-experts weights",
-            "Security (completeness, soundness, zero-knowledge) is formally proved in Lean, in the random oracle model"
-          ],
-          "symbol": "key.fill",
-          "id": "1834856c-fe0b-4cde-895e-9713da95aa28"
-        },
-        {
-          "kind": "example",
-          "title": "The Real Numbers: Llama 4 Maverick, One H100",
-          "body": null,
-          "bullets": [
-            "Offline commitment setup: ~39 minutes, reusable for ~16 million requests",
-            "Online proving: 24 requests of 1,024 tokens in ~223 seconds (~110 tokens/second)",
-            "Proof size: ~18.8 MB per request",
-            "Verifying: ~17 seconds on 24 CPU threads (21s single-threaded), plus one ~6.5MB commitment download"
-          ],
-          "symbol": "number",
-          "id": "d188120e-386d-4e16-a365-da1f6ab238d1"
-        },
-        {
-          "kind": "comparison",
-          "title": "Two Orders of Magnitude Faster Than Prior zk-Inference Work",
-          "body": null,
-          "bullets": [],
-          "symbol": "chart.bar.fill",
-          "table": {
-            "headers": [
-              "System",
-              "Throughput",
-              "Notes"
-            ],
-            "rows": [
-              [
-                "FlashProve (400B MoE)",
-                "~110 tok/s, batch of 24",
-                "Open-source, single H100"
-              ],
-              [
-                "VerInf (same 400B model)",
-                "~0.02 tok/s",
-                "14.3 hrs to prove 1,000 tokens"
-              ],
-              [
-                "zkLLM (13B dense)",
-                "~2.5 tok/s",
-                "Much smaller model, one A100"
-              ],
-              [
-                "DeepProve",
-                "~31 tok/s",
-                "Distributed, not single-GPU"
-              ],
-              [
-                "Attestable (31B dense)",
-                "53-77 tok/s",
-                "Not open-sourced"
-              ]
-            ]
-          },
-          "id": "ab3f2c31-4109-4ad1-ac04-198ad63153fd"
-        },
-        {
-          "kind": "architecture",
-          "title": "What FlashProve Doesn't Cover Yet",
-          "body": null,
-          "bullets": [
-            "Overhead is still ~70-95x versus native vLLM inference — far too slow for production serving today",
-            "Proofs only cover greedy decoding over integer math, not floating-point execution or temperature sampling",
-            "Context is capped at 1,024 tokens in the current prototype",
-            "The fast C++ verifier used in practice carries no formal guarantee of its own — only the slower Lean-checked protocol is formally proved, though the authors report they agree on every test proof so far"
-          ],
-          "symbol": "wrench.and.screwdriver.fill",
-          "id": "9ea9d53e-44a5-4df3-98c4-79f6479addb6"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Zero-Knowledge Inference Just Became Plausible",
-          "body": null,
-          "bullets": [
-            "Overhead dropped from roughly 1000s-x in prior systems to ~70-95x — two orders of magnitude, not science fiction",
-            "Anthropic open-sourced the prover, verifiers, Lean proofs, and protocol spec under Apache 2.0",
-            "This is a cryptographic receipt that 'this exact model produced this exact output' — useful for routing audits, compliance, and tamper detection",
-            "Expect this class of proof to show up first in high-stakes verification (regulated industries, compute marketplaces) long before everyday chat"
-          ],
-          "symbol": "sparkles",
-          "id": "0835bd8f-2e33-4750-b947-b0b453cd4809"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "What does FlashProve's offline \"commitment\" actually do?",
-            "options": [
-              "Encrypts the user's prompts so the model can't read them",
-              "Publishes a short fingerprint that cryptographically fixes one specific set of model weights, without revealing them",
-              "Compresses the model so it runs faster",
-              "Creates a backup copy of the training data"
-            ],
-            "correctIndex": 1,
-            "explanation": "The commitment is a short, public fingerprint of the exact weights. It lets anyone later verify a proof was built against that specific model, without the weights themselves ever being exposed.",
-            "id": "e2240e17-d5e2-4ef1-a16c-36d72511c7c2"
-          },
-          {
-            "prompt": "Why does FlashProve's proving cost scale with ~17B parameters instead of Llama 4 Maverick's full ~400B?",
-            "options": [
-              "It only proves the first 17B tokens of output",
-              "Maverick is a mixture-of-experts model, and only ~17B parameters are active per token",
-              "It rounds all weights down to save space",
-              "17B is the size of the verifier, not the prover"
-            ],
-            "correctIndex": 1,
-            "explanation": "Maverick is a mixture-of-experts model — each token only routes through a subset of experts (~17B active params), so proving work tracks that active path, not the full ~400B stored weights.",
-            "id": "30652513-af9f-4145-90f0-30540c44bdda"
-          },
-          {
-            "prompt": "What's the main limitation of FlashProve's fast C++ verifier — the one used in practice?",
-            "options": [
-              "It only works on CPUs made before 2020",
-              "It can't verify proofs larger than 1MB",
-              "It carries no formal correctness guarantee of its own — only the slower, Lean-checked protocol is formally proved to match the spec",
-              "It requires the original model weights to run"
-            ],
-            "correctIndex": 2,
-            "explanation": "The security proofs are checked in Lean against the protocol spec, but the fast production verifier is separate code that hasn't itself been formally verified — the authors note it agrees with the Lean-checked path on every test proof so far, but that's empirical, not a proof.",
-            "id": "8da0e027-020c-4974-8ad2-e9ae4a5533ec"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Progress on provable inference for large language models",
-          "url": "https://www.anthropic.com/research/provable-inference",
-          "id": "b02e17f0-1627-4d2f-8f11-d2752328d509"
-        }
-      ],
-      "id": "de73db62-1e51-4662-b851-13b5d221669e",
-      "publishedDate": "2026-11-30T12:50:00Z"
     }
   ]
 }
