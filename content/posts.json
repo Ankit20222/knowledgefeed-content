@@ -1,6 +1,199 @@
 {
   "posts": [
     {
+      "title": "Raft Consensus: How Distributed Systems Agree on One Truth",
+      "subtitle": "Why etcd, Consul, and CockroachDB all pay a majority round-trip on every write — and why that's the whole point",
+      "category": "System Design",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "distributed systems",
+        "consensus",
+        "raft",
+        "system design",
+        "databases"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "crown.fill",
+      "summary": "Raft lets a cluster of machines agree on one ordered log even when nodes crash or the network partitions, by electing a single leader per term and committing entries only once a majority has them. It trades per-write latency (a round trip to a quorum) for an understandable, provably safe protocol — which is why etcd, Consul, CockroachDB, and TiKV all build on it instead of raw Paxos.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Five Machines, One Agreed Order",
+          "body": "A replicated database needs every replica to apply the same writes in the same order, even when machines crash mid-write or the network splits the cluster in two. Raft is the consensus protocol that makes that possible — it was designed in 2014 specifically to be easier to understand and implement correctly than Paxos, without giving up any safety.",
+          "bullets": [],
+          "symbol": "crown.fill",
+          "table": null,
+          "id": "40987ad6-4fe5-4eed-a3dc-670ddc5b570d"
+        },
+        {
+          "kind": "problem",
+          "title": "Without Consensus, 'Agreement' Is Just Luck",
+          "body": null,
+          "bullets": [
+            "If each replica just applies writes as they arrive, two replicas can see concurrent writes in different orders — now they disagree on the current state.",
+            "A naive 'last write wins' scheme silently drops data during a network partition: both sides keep accepting writes, each unaware of the other.",
+            "You need: (1) exactly one writer accepted at a time, (2) a write survives only if a majority durably has it, (3) the system keeps working as long as a majority of nodes are up.",
+            "Raft solves all three with two mechanisms: leader election and log replication."
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "fbb85c50-aed7-4245-acff-97a746088120"
+        },
+        {
+          "kind": "architecture",
+          "title": "Leader Election: One Vote Per Term, Randomized Timeout",
+          "body": null,
+          "bullets": [
+            "Time is divided into terms, each with at most one leader. Every node starts as a follower and resets an election timer on every heartbeat it receives from the leader.",
+            "The original Raft paper uses a randomized timeout of 150–300ms: if a follower hears nothing in that window, it becomes a candidate, increments the term, and requests votes from everyone else.",
+            "A candidate wins with votes from a majority (for 5 nodes, that's 3). Each node casts at most one vote per term, so two candidates can't both win the same term.",
+            "Randomizing the timeout (not a fixed value) is what keeps split votes rare — if every follower timed out at the same instant, they'd all become candidates simultaneously and repeatedly tie."
+          ],
+          "symbol": "person.3.fill",
+          "table": null,
+          "id": "edb49224-8be7-451b-9b23-3fc210b80917"
+        },
+        {
+          "kind": "solution",
+          "title": "Log Replication: Commit Only After a Majority Has It",
+          "body": null,
+          "bullets": [
+            "The leader appends each client write to its local log as an entry tagged with the current term, then sends it to all followers via AppendEntries RPCs.",
+            "An entry is 'committed' — safe to apply and acknowledge to the client — only once the leader confirms a majority of nodes (including itself) have persisted it.",
+            "Followers also use AppendEntries as heartbeats; the leader resends them continuously so followers never time out while it's alive.",
+            "If a follower's log conflicts with the leader's (from an old term), the leader forces it to overwrite its tail to match — logs only ever flow leader-to-follower, never the reverse."
+          ],
+          "symbol": "doc.text.fill",
+          "table": null,
+          "id": "2b77ba94-d346-45c3-a793-fea16b265585"
+        },
+        {
+          "kind": "example",
+          "title": "Walkthrough: A Leader Crashes Mid-Write",
+          "body": "Cluster of 5 nodes (A–E). A is leader in term 4 and has just replicated entry #100 to B and C, then crashes before D and E receive it or before the client gets an ack.",
+          "bullets": [
+            "Entry #100 reached 3 of 5 nodes (A, B, C) — that's already a majority, so it was committed, even though A crashed right after.",
+            "B or C (whichever has the most up-to-date log) wins the next election for term 5, because Raft's election rule rejects votes for candidates with a stale log.",
+            "The new leader re-sends entry #100 to D and E as part of normal replication — the write is never lost, because a majority already durably had it.",
+            "Contrast: if only A had entry #100 (1 of 5) when it crashed, that entry is lost forever — it was never committed, so Raft correctly treats it as if it never happened."
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null,
+          "id": "5cb77c6b-968a-4b32-8bc6-d9d67af940cb"
+        },
+        {
+          "kind": "comparison",
+          "title": "Raft vs. Paxos",
+          "body": null,
+          "bullets": [],
+          "symbol": "scalemass.fill",
+          "table": {
+            "headers": [
+              "",
+              "Raft",
+              "Classic Paxos"
+            ],
+            "rows": [
+              [
+                "Structure",
+                "Strong leader; all writes flow through it",
+                "Leaderless; any node can propose"
+              ],
+              [
+                "Primary goal",
+                "Understandability, as stated in the 2014 paper",
+                "Theoretical minimality"
+              ],
+              [
+                "Used by",
+                "etcd, Consul, CockroachDB, TiKV, RethinkDB",
+                "Chubby, Spanner (via Paxos variants)"
+              ],
+              [
+                "Log gaps",
+                "Not allowed — strictly sequential commit",
+                "Allowed — slots can commit out of order"
+              ]
+            ]
+          },
+          "id": "8822d177-6548-41a1-88a7-1a42d7544d75"
+        },
+        {
+          "kind": "problem",
+          "title": "The Cost: Latency Bound by the Majority, Not the Fastest Node",
+          "body": null,
+          "bullets": [
+            "Every write waits for the slowest node in the winning majority — a single far-away or overloaded replica drags down every write, not just reads from it.",
+            "A 5-node cluster only tolerates 2 simultaneous failures (needs 3 of 5 alive); a 3-node cluster tolerates just 1. More replicas buys fault tolerance at the cost of more round trips per commit.",
+            "During a network partition, the minority side can't elect a leader or commit anything — by design, to avoid split-brain — so it simply stops accepting writes until healed.",
+            "Don't reach for Raft for high-throughput data-plane traffic; use it for the control-plane decisions (leader election, config, metadata) where strong consistency matters more than raw throughput."
+          ],
+          "symbol": "hourglass",
+          "table": null,
+          "id": "a32d8365-00cd-4d4e-a5ab-dd80ca305709"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Core Trade",
+          "body": null,
+          "bullets": [
+            "Quorum = N/2 + 1: that's the number of nodes that must agree before anything is considered durable or a leader is considered elected.",
+            "Leader election (randomized timeouts, term numbers) picks exactly one writer; log replication (majority ack before commit) makes writes durable.",
+            "Raft chose understandability over Paxos's minimalism — and won the adoption war because of it: etcd (Kubernetes), Consul, Nomad, CockroachDB, and TiKV all run on it.",
+            "Pay for it in latency and reduced write availability during partitions; get in return a cluster that can never disagree about committed state, no matter how it fails."
+          ],
+          "symbol": "lightbulb.fill",
+          "table": null,
+          "id": "ebae08f1-fde8-40c8-a93a-ea3d47aa86fb"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "In a 5-node Raft cluster, how many nodes must acknowledge a log entry before it's considered committed?",
+            "options": [
+              "Any 1 node",
+              "3 nodes (a majority)",
+              "All 5 nodes",
+              "Only the leader"
+            ],
+            "correctIndex": 1,
+            "explanation": "Raft requires a majority (N/2 + 1) to acknowledge an entry before it's committed. For 5 nodes that's 3 — enough that even if the other 2 are unreachable, the entry survives.",
+            "id": "06da735b-3e1b-4429-ae8c-e9adce45daca"
+          },
+          {
+            "prompt": "Why does Raft randomize each follower's election timeout instead of using a fixed value?",
+            "options": [
+              "To save memory",
+              "To prevent every follower from becoming a candidate at the exact same instant and repeatedly tying",
+              "It doesn't matter, it's arbitrary",
+              "To make elections slower on purpose"
+            ],
+            "correctIndex": 1,
+            "explanation": "If all followers used the same fixed timeout, they'd all time out simultaneously after a leader failure, split the vote evenly, and keep re-triggering ties. Randomization staggers who becomes a candidate first.",
+            "id": "6b2ccad2-bdfd-48bd-ae92-8b8de7416b73"
+          },
+          {
+            "prompt": "During a network partition that splits a 5-node cluster into groups of 2 and 3, what happens on the 2-node side?",
+            "options": [
+              "It elects its own leader and keeps accepting writes",
+              "It cannot elect a leader or commit any writes, since 2 is not a majority of 5",
+              "It automatically merges with the 3-node side",
+              "It becomes read-only but still commits writes slowly"
+            ],
+            "correctIndex": 1,
+            "explanation": "A candidate needs votes from a majority of the whole cluster (3 of 5), not just the nodes it can reach. The 2-node minority can't reach that threshold, so it stalls rather than risking a split-brain second leader.",
+            "id": "212711cc-432d-4629-ad1d-f57af089cf60"
+          }
+        ]
+      },
+      "references": [],
+      "heroImageURL": null,
+      "id": "0cf9391b-27b4-4e1d-81de-e2f81fb457d5",
+      "publishedDate": "2026-12-09T06:45:37Z"
+    },
+    {
       "title": "LLM Unlearning Fails Under Adversarial Prompts",
       "subtitle": "Six methods look like they erased sensitive data — adversarial prompts recover up to 84% of it",
       "category": "AI Concepts",
@@ -10920,194 +11113,6 @@
       ],
       "id": "8617f3f6-98d0-48d3-b0c7-ef4efe75cf9b",
       "publishedDate": "2026-12-02T06:47:23Z"
-    },
-    {
-      "title": "Prompt Caching: Make the Same Tokens Free the Second Time",
-      "subtitle": "Reuse a prompt prefix inside its TTL and cut cost roughly 90%, latency up to 85%.",
-      "category": "LLMs",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "prompt-caching",
-        "inference-optimization",
-        "llm-cost",
-        "latency",
-        "context-window",
-        "api"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "bolt.fill",
-      "summary": "Prompt caching lets an LLM reuse the attention states it already computed for a stable prompt prefix instead of recomputing them on every call. Cache hits are typically priced around a tenth of normal input tokens and can cut long-prompt latency by up to ~85%, but the saving only pays off if you call back before the cache entry's TTL expires.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "Every API Call Reprocesses Your Whole Prompt — Unless You Cache It",
-          "body": "Prompt caching lets a model reuse the internal attention state it computed for a prompt prefix instead of recomputing it from scratch on every single call.",
-          "bullets": [],
-          "symbol": "bolt.fill",
-          "id": "123a89e1-e4f4-4782-b94c-3004e4da4df8"
-        },
-        {
-          "kind": "problem",
-          "title": "Long System Prompts Get Expensive, Fast",
-          "body": null,
-          "bullets": [
-            "A 6,000-token system prompt plus tool definitions gets reprocessed on every turn, even when it never changes between calls",
-            "That reprocessing cost scales with call volume, not with how much actually changed — a chatbot making 500 calls an hour pays for that prefix 500 times",
-            "For agents that call a model repeatedly in one session, the 'constant' part of the prompt usually dominates the bill, not the user's actual question"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "id": "93ca99b8-ff1d-4c40-a069-76eb70f28189"
-        },
-        {
-          "kind": "solution",
-          "title": "Mark a Breakpoint, Reuse What's Behind It",
-          "body": "You mark a point in the prompt — a cache breakpoint — after a stable chunk: system instructions, a long document, a fixed set of few-shot examples. The model stores the computed attention state for everything up to that point.",
-          "bullets": [
-            "On the next call, if the tokens up to the breakpoint match exactly, the cached state is reused — no fresh attention computation over that prefix",
-            "Only the new content after the breakpoint gets processed the normal way",
-            "Cache entries expire on a TTL — commonly on the order of a few minutes by default, with longer-lived options offered by some providers — so an idle session falls back to a full, uncached pass"
-          ],
-          "symbol": "doc.on.doc.fill",
-          "id": "c707a871-e23f-4d4f-8876-64ac57a07825"
-        },
-        {
-          "kind": "architecture",
-          "title": "It's an Exact-Match Prefix, Not a Semantic Match",
-          "body": null,
-          "bullets": [
-            "Caching keys off the literal token sequence from the start of the prompt up to the breakpoint — change one word earlier in that prefix and everything after it misses",
-            "Put volatile content (today's date, the user's latest message) AFTER the cacheable prefix, not before it, or you poison every breakpoint that follows",
-            "Multiple breakpoints are allowed, so a system prompt, a big retrieved document, and a fixed few-shot set can each cache independently of each other"
-          ],
-          "symbol": "server.rack",
-          "id": "73beb99e-923c-4e25-8e80-c933daff8fbb"
-        },
-        {
-          "kind": "comparison",
-          "title": "Cheap and Fast on a Hit — Slightly Pricier on the First Write",
-          "body": null,
-          "bullets": [],
-          "symbol": "chart.bar.fill",
-          "table": {
-            "headers": [
-              "",
-              "No Caching",
-              "Cache Hit"
-            ],
-            "rows": [
-              [
-                "Cost for the cached prefix",
-                "Full input-token price, every call",
-                "Roughly a tenth of the full price"
-              ],
-              [
-                "Latency on a long prefix",
-                "Full prefill time, every call",
-                "Up to ~85% faster"
-              ],
-              [
-                "First call that writes the cache",
-                "Normal cost",
-                "Small premium over normal (commonly quoted around +25%)"
-              ],
-              [
-                "Best fit",
-                "Prompts that change every call",
-                "Reused system prompts, long docs, repo context, few-shot sets"
-              ]
-            ]
-          },
-          "id": "37a6a0f8-7a6f-450d-b9b0-910081421866"
-        },
-        {
-          "kind": "example",
-          "title": "A Support Bot Answering 400 Tickets an Hour",
-          "body": "Its system prompt bundles an 8,000-token product manual plus tool schemas. Without caching, every ticket reprocesses that manual from scratch.",
-          "bullets": [
-            "With a cache breakpoint placed right after the manual, the first ticket in a window pays a small cache-write premium — every ticket after it, for the next several minutes, hits the cache instead",
-            "At roughly a tenth of the normal input price per hit, the manual effectively stops adding meaningfully to the bill after that first request",
-            "The bottleneck shifts to the short, unique part of the prompt — the customer's actual question — which is a fraction of the total tokens being sent"
-          ],
-          "symbol": "tray.full.fill",
-          "id": "0b04e3d0-5434-4032-b47a-107f96a01aa9"
-        },
-        {
-          "kind": "concept",
-          "title": "When Caching Doesn't Help — or Actively Hurts",
-          "body": null,
-          "bullets": [
-            "A one-off prompt that never repeats pays the cache-write premium with no later hit to earn it back",
-            "Putting a timestamp, request ID, or anything that changes every call near the START of the prompt breaks every breakpoint that follows it",
-            "Low-traffic agents whose calls are spaced further apart than the TTL will keep missing the cache and re-paying the write cost on every call",
-            "Caching doesn't shrink the context window — a cached 8,000-token prefix still counts toward the model's context limit, it just avoids being recomputed"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "id": "3a7f6a61-6936-44fe-bd92-37bf849ac724"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Put the Stable Stuff First, and Let It Sit",
-          "body": null,
-          "bullets": [
-            "Structure prompts as stable-prefix, then breakpoint, then variable-suffix — not the reverse",
-            "A cache hit is both cheap (around a tenth of normal input price) and fast (up to ~85% less latency on long prefixes); a cache write costs a bit more than normal",
-            "The bigger and more frequently reused your constant context — system prompts, tool specs, long documents, few-shot sets — the more caching saves",
-            "It only pays off if you actually call back inside the TTL window — otherwise it's just a pricier first call for nothing"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "id": "46cdc9b5-0c67-44b5-8e2e-748055d7de5b"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "What determines whether a prompt prefix can be served from cache on a given call?",
-            "options": [
-              "The total token count of the model's response",
-              "Whether the exact token sequence from the start of the prompt up to the breakpoint matches a previously cached prefix",
-              "The account's billing tier",
-              "The sampling temperature used for that call"
-            ],
-            "correctIndex": 1,
-            "explanation": "Caching matches on the literal token sequence, not meaning. If even one earlier token changes, the cached attention state can't be reused — because that state was computed assuming exactly those preceding tokens.",
-            "id": "2bd5aaeb-1815-491c-8f4f-80a58ae0e493"
-          },
-          {
-            "prompt": "A cached system prompt gets reused 20 times within its TTL. Roughly how do those 19 reuse calls compare in cost to reprocessing the same tokens fresh each time, given typical cache-read pricing near a tenth of the normal rate?",
-            "options": [
-              "About 10x more expensive",
-              "About the same",
-              "Roughly 90% cheaper per reuse",
-              "Completely free, with no cost at all"
-            ],
-            "correctIndex": 2,
-            "explanation": "Cache reads are commonly billed around a tenth of the normal input-token rate, so each reuse can cost roughly 90% less than a fresh pass — and the savings compound with call volume, not with any single request.",
-            "id": "e1c93b5a-d0a0-46b6-861d-7511b2e984c1"
-          },
-          {
-            "prompt": "Which scenario gets the LEAST benefit from prompt caching?",
-            "options": [
-              "A coding assistant reusing the same large repository context across many turns",
-              "A customer-support agent with a large fixed system prompt answering hundreds of short queries per hour",
-              "A single prompt that is sent once, with content that's different on every call, and never sent again",
-              "A multi-turn chat that keeps resending the same long retrieved document each turn"
-            ],
-            "correctIndex": 2,
-            "explanation": "Caching only pays off when a prefix is reused before its TTL expires. A one-shot, ever-changing prompt pays the (slightly higher) cache-write cost with no chance of a cheaper cache-read later — pure overhead, no payoff.",
-            "id": "78bf444a-7544-4c56-a75a-2f2a73445d3b"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Anthropic: Prompt caching with Claude",
-          "url": "https://claude.com/blog/prompt-caching",
-          "id": "44f9a2d8-f1e0-4cf2-8d0b-89acdf82c6d0"
-        }
-      ],
-      "id": "c513e5e0-0dba-4708-b658-0b6b67ee5c84",
-      "publishedDate": "2026-12-02T00:47:16Z"
     }
   ]
 }
