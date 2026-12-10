@@ -1,6 +1,433 @@
 {
   "posts": [
     {
+      "title": "DPO: Skipping the Reward Model in RLHF",
+      "subtitle": "How one reparameterization let labs drop PPO, the reward model, and the value model — and just optimize on preference pairs directly",
+      "category": "LLMs",
+      "difficulty": "Advanced",
+      "postKind": "concept",
+      "tags": [
+        "dpo",
+        "rlhf",
+        "preference optimization",
+        "fine-tuning",
+        "alignment",
+        "ppo"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "arrow.left.arrow.right",
+      "summary": "Classic RLHF trains a separate reward model from human preferences, then uses PPO to optimize a policy against it — four models in memory and a notoriously unstable RL loop. Direct Preference Optimization (DPO) shows the optimal RLHF policy has a closed form in terms of the reward, which lets you substitute that form back into the preference loss and train directly on preference pairs with ordinary supervised-style gradient descent — no reward model, no RL rollouts, no value model.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "RLHF Without the 'RL'",
+          "body": "Reinforcement Learning from Human Feedback made ChatGPT-era alignment possible — but the classic recipe needs four models in memory and an RL loop prone to instability. DPO gets a similar result with one model and a loss function.",
+          "bullets": [],
+          "symbol": "arrow.left.arrow.right",
+          "table": null,
+          "id": "57905f05-fee2-490b-89fe-b7947d27d3da"
+        },
+        {
+          "kind": "problem",
+          "title": "Why Classic RLHF Is Expensive and Fragile",
+          "body": null,
+          "bullets": [
+            "The standard pipeline needs four models loaded at once: the policy being trained, a frozen reference copy, a reward model, and (for PPO) a value model estimating future reward",
+            "The reward model is trained first on human preference pairs, then frozen — it becomes a proxy for 'what humans want,' and every error in it becomes something PPO can exploit",
+            "PPO itself is sensitive to hyperparameters and prone to reward hacking: the policy finds outputs that score high on the reward model without actually being better responses",
+            "This is exactly the 'Loss is easy to Goodhart' problem that shows up everywhere in ML — optimizing hard against a learned proxy eventually breaks the proxy"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "0d08bee7-cc41-4081-81aa-1ab9581fd168"
+        },
+        {
+          "kind": "solution",
+          "title": "The Trick: the Optimal Policy Has a Closed Form",
+          "body": "DPO's key move is algebraic, not empirical. Under the standard RLHF objective (maximize reward minus a KL penalty against a reference policy), the optimal policy for ANY reward function can be written explicitly in terms of that reward — which means the reward function can be written in terms of the policy, too.",
+          "bullets": [
+            "Rearranging that relationship expresses the (otherwise never-trained) reward as: r(x,y) = β·log(π(y|x)/π_ref(y|x)) + constant",
+            "Substitute that expression into the standard Bradley-Terry preference loss — the same loss used to train the reward model in classic RLHF — and the reward model cancels out entirely",
+            "What's left is a loss defined purely on the policy itself: push up the policy's log-probability ratio (vs. the reference) for the preferred response, push it down for the rejected one"
+          ],
+          "symbol": "function",
+          "table": null,
+          "id": "58e7ab4b-2dcb-4c00-8a15-fdc923ad2e01"
+        },
+        {
+          "kind": "example",
+          "title": "Worked Example: One Preference Pair",
+          "body": "Say a prompt has two candidate responses: y_w (preferred by a human labeler) and y_l (rejected). β = 0.1.",
+          "bullets": [
+            "Suppose the reference model gives y_w a slightly lower log-probability than y_l before training — the policy starts out 'disagreeing' with the human preference",
+            "The DPO loss is -log σ(β · [log π(y_w|x) − log π_ref(y_w|x)] − β · [log π(y_l|x) − log π_ref(y_l|x)])",
+            "Gradient descent on this single pair increases π(y_w|x) relative to the reference and decreases π(y_l|x) relative to the reference — exactly the direction that would make σ(·) approach 1 and the loss approach 0",
+            "No reward number is ever computed explicitly — the implicit reward only has to be ranked correctly between the pair, never calibrated in absolute terms"
+          ],
+          "symbol": "number",
+          "table": null,
+          "id": "38e48f42-9a1e-4b70-99b7-c48ad04ba39f"
+        },
+        {
+          "kind": "comparison",
+          "title": "DPO vs. the Alternatives",
+          "body": null,
+          "bullets": [],
+          "symbol": "tablecells",
+          "table": {
+            "headers": [
+              "Method",
+              "Needs reward model?",
+              "Needs RL rollouts?",
+              "Main weakness"
+            ],
+            "rows": [
+              [
+                "RLHF + PPO",
+                "Yes (trained first)",
+                "Yes",
+                "4 models in memory, unstable, reward hacking"
+              ],
+              [
+                "DPO",
+                "No (implicit)",
+                "No",
+                "Sensitive to β; can overfit to preference pairs"
+              ],
+              [
+                "IPO",
+                "No (implicit)",
+                "No",
+                "Adds a bounded loss to curb DPO's overfitting"
+              ],
+              [
+                "KTO",
+                "No (implicit)",
+                "No",
+                "Works from unpaired binary 'good/bad' labels, not pairs"
+              ],
+              [
+                "RLAIF",
+                "Yes (AI-labeled)",
+                "Usually yes",
+                "Reward quality capped by the labeling model, not humans"
+              ]
+            ]
+          },
+          "id": "4cfdd65f-6a2f-4d41-965f-8f0d4ca8b311"
+        },
+        {
+          "kind": "concept",
+          "title": "What β Actually Controls",
+          "body": null,
+          "bullets": [
+            "β is the same KL-penalty strength that appears in the original RLHF objective — it did not disappear, it got absorbed into the DPO loss",
+            "Low β lets the policy drift further from the reference model per preference pair — faster learning, higher risk of degenerate outputs",
+            "High β keeps the policy close to the reference — safer, but can underfit the preference data and barely move the model's behavior",
+            "The reference model (π_ref) is only needed at training time for its log-probabilities — it's not part of the deployed model, so DPO's extra memory cost is one frozen forward pass, not a second trainable model"
+          ],
+          "symbol": "slider.horizontal.3",
+          "table": null,
+          "id": "5301e364-b5a1-431e-a9fb-642f65326229"
+        },
+        {
+          "kind": "problem",
+          "title": "When DPO Is the Wrong Tool",
+          "body": null,
+          "bullets": [
+            "DPO trains entirely on the preference data you give it — if that data is biased (e.g., labelers systematically prefer longer answers), DPO will cheerfully learn that bias as if it were quality",
+            "It has no mechanism to generalize reward to novel outputs the way an explicit reward model can score any new response — DPO only ever compares exactly the pairs it was given",
+            "Unlike PPO, DPO can't easily incorporate online exploration — it's fundamentally an offline method over a fixed preference dataset, so stale or low-diversity data caps what it can teach the model",
+            "If you need a standalone, reusable reward signal (for best-of-n reranking, RL in a different setting, or monitoring), DPO doesn't give you one — the reward is baked into the policy, not available separately"
+          ],
+          "symbol": "xmark.octagon.fill",
+          "table": null,
+          "id": "d2aaf528-9f7d-4660-b781-2337744d111a"
+        },
+        {
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "DPO replaces 'train a reward model, then run RL against it' with a single supervised-style loss, by substituting the closed-form optimal policy back into the preference loss",
+            "It needs no reward model and no RL rollouts at training time — just the policy, a frozen reference copy, and preference pairs",
+            "β controls how far the policy is allowed to drift from the reference per unit of preference signal — it's the knob that used to live inside the RL objective",
+            "It trades RLHF's instability for a new failure mode: faithfully learning whatever bias is baked into your preference data, with no reward model to inspect or reuse separately"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null,
+          "id": "3aaa774d-a9fd-45cf-a0c3-92931f8341aa"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What lets DPO avoid training a separate reward model?",
+            "options": [
+              "It ignores human preferences entirely",
+              "The optimal RLHF policy has a closed form in terms of the reward, so the reward can be rewritten in terms of the policy and substituted into the preference loss",
+              "It uses a bigger reference model instead",
+              "It replaces preference pairs with raw star ratings"
+            ],
+            "correctIndex": 1,
+            "explanation": "DPO's core trick is algebraic: the known closed-form relationship between the optimal KL-regularized policy and its reward lets you express reward as a function of policy log-probabilities, making the reward model's training step unnecessary.",
+            "id": "5831842f-3000-482f-89d4-aca586fc0c80"
+          },
+          {
+            "prompt": "What does increasing β do in the DPO loss?",
+            "options": [
+              "Makes the policy drift further from the reference per preference pair",
+              "Keeps the policy closer to the reference model, trading faster learning for safety",
+              "Removes the need for a reference model",
+              "Increases the size of the reward model"
+            ],
+            "correctIndex": 1,
+            "explanation": "β is the same KL-penalty strength from the original RLHF objective — higher β constrains the policy to stay nearer the reference, which is safer but can underfit the preference data.",
+            "id": "b26b7348-cdf1-430a-b03f-c88bc65cea7c"
+          },
+          {
+            "prompt": "What's a genuine limitation of DPO compared to an explicit reward model?",
+            "options": [
+              "DPO can't run on GPUs",
+              "DPO has no standalone reward signal to reuse for reranking or monitoring — the reward is baked into the trained policy",
+              "DPO requires more models in memory than PPO",
+              "DPO cannot be used for language models"
+            ],
+            "correctIndex": 1,
+            "explanation": "Because DPO never trains an explicit reward model, there's no separate scoring function left over afterward — unlike classic RLHF, where the reward model can be reused for best-of-n reranking or evaluation.",
+            "id": "d445de90-4e81-4fc5-b982-208be86b84a4"
+          }
+        ]
+      },
+      "references": [],
+      "heroImageURL": null,
+      "id": "6e42530a-8a88-4141-a79e-425ff81ec528",
+      "publishedDate": "2026-12-10T00:48:56Z"
+    },
+    {
+      "title": "Kimi K3: Moonshot's 2.8T-Parameter Open Model",
+      "subtitle": "A new attention design and a routing trick Moonshot claims make scaling MoE 2.5x more efficient than their last flagship",
+      "category": "AI Innovations",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "kimi k3",
+        "moonshot ai",
+        "mixture of experts",
+        "open weights",
+        "linear attention",
+        "long context"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "cpu.fill",
+      "summary": "Moonshot AI released Kimi K3, a 2.8-trillion-parameter open-weight model that calls itself 'the world's first open 3T-class model.' It pairs a new linear-attention variant (Kimi Delta Attention) with a redesigned MoE router (Stable LatentMoE) that Moonshot says scales 2.5x more efficiently than Kimi K2, while running a 1M-token context window and native vision in the same model.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "A 2.8-Trillion-Parameter Model You Can Download",
+          "body": "Moonshot AI's Kimi K3 is an open-weight model the README calls 'the world's first open 3T-class model' — 2.8T total parameters, but only 104B of them active on any given token.",
+          "bullets": [],
+          "symbol": "cpu.fill",
+          "table": null,
+          "id": "c8c1a7ca-e957-4962-b966-c7af353720cc"
+        },
+        {
+          "kind": "problem",
+          "title": "The Problem: MoE Scaling Was Hitting Diminishing Returns",
+          "body": null,
+          "bullets": [
+            "Standard softmax attention gets expensive fast at long context — cost grows with the square of sequence length",
+            "Mixture-of-experts models scale total parameters cheaply, but routing more experts efficiently without wasting compute or wrecking training stability is its own open problem",
+            "Moonshot's own prior flagship, Kimi K2, became the baseline they needed to beat on scaling efficiency, not just raw benchmark scores"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "f1d2bd5a-6a85-4c79-9a46-b78fb86db3aa"
+        },
+        {
+          "kind": "architecture",
+          "title": "The Fix: Kimi Delta Attention + a Redesigned Router",
+          "body": "K3 mixes two attention types across its 93 layers instead of using one uniform type everywhere.",
+          "bullets": [
+            "69 of 93 layers use Kimi Delta Attention (KDA), a gated linear-attention variant; the other 24 use Gated MLA (a compressed-KV attention form); 1 layer is a plain dense layer",
+            "'Attention Residuals' (AttnRes) is listed as a core component alongside KDA — the README doesn't detail the mechanism, so treat it as a named building block, not a fully disclosed technique",
+            "The MoE layer — called 'Stable LatentMoE' — routes each token to 16 of 896 experts plus 2 always-on shared experts, which Moonshot says gives roughly 2.5x better scaling efficiency than Kimi K2's routing"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted",
+          "table": null,
+          "id": "ecefdf04-b1ca-49f2-ba95-337034822fb6"
+        },
+        {
+          "kind": "example",
+          "title": "What the Numbers Mean in Practice",
+          "body": "Concretely, for every token K3 generates, it activates 104B of its 2.8T parameters — about 3.7% of the model.",
+          "bullets": [
+            "Context window: 1,048,576 tokens (1M) — enough to hold a large monorepo or a full legal contract set in one pass",
+            "Vision: a 401M-parameter MoonViT-V2 encoder is trained in, not bolted on, so image (and per the intro, video) input shares the same model",
+            "Weights ship MXFP4-quantized with MXFP8 activations, trained quantization-aware from the SFT stage onward — so the released checkpoint is already optimized for low-memory inference, not quantized as an afterthought"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "table": {
+            "headers": [
+              "Spec",
+              "Kimi K3"
+            ],
+            "rows": [
+              [
+                "Total / active params",
+                "2.8T / 104B per token"
+              ],
+              [
+                "Layers",
+                "69 KDA + 24 Gated MLA + 1 dense (93 total)"
+              ],
+              [
+                "Experts",
+                "896 routed (16 selected) + 2 shared"
+              ],
+              [
+                "Context window",
+                "1,048,576 tokens"
+              ],
+              [
+                "Vocabulary",
+                "160K"
+              ]
+            ]
+          },
+          "id": "1996dc31-c8ce-4249-a417-296b694c4511"
+        },
+        {
+          "kind": "comparison",
+          "title": "Where K3 Leads — and Where It Doesn't",
+          "body": "Moonshot's own benchmark table (mode: reasoning effort 'max', temperature 1.0) puts K3 ahead on some agentic benchmarks and behind on others.",
+          "bullets": [
+            "K3 leads this slice on SWE-Marathon, MCPMark-Verified, and BrowseComp",
+            "It still trails Claude Fable 5 and GPT-5.6 Sol on GDPval-AA v2 and Terminal-Bench 2.1 in Moonshot's own table (not shown above) — this is a mixed result, not a clean sweep"
+          ],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Benchmark",
+              "Kimi K3",
+              "Claude Opus 4.8",
+              "GPT-5.5"
+            ],
+            "rows": [
+              [
+                "SWE-Marathon",
+                "42.0",
+                "40.0",
+                "14.0"
+              ],
+              [
+                "MCPMark-Verified",
+                "94.5",
+                "76.4",
+                "92.9"
+              ],
+              [
+                "BrowseComp",
+                "91.2",
+                "84.3",
+                "84.4"
+              ],
+              [
+                "Terminal-Bench 2.1",
+                "88.3",
+                "84.6",
+                "83.4"
+              ],
+              [
+                "GDPval-AA v2 (Elo)",
+                "1686",
+                "1593",
+                "1491"
+              ]
+            ]
+          },
+          "id": "868ed503-76f2-4763-a725-ec258e97dd0e"
+        },
+        {
+          "kind": "problem",
+          "title": "Read the Benchmarks Carefully",
+          "body": null,
+          "bullets": [
+            "Moonshot discloses that most K3 scores come from its own test harness, while some competitor scores are cited from third parties using different harnesses — numbers across columns aren't perfectly apples-to-apples",
+            "Moonshot's own footnotes disclose that Claude Fable 5 hit fallback/refusal behavior on 35% of SWE-Marathon tasks in their run — a reminder that agentic benchmark scores depend heavily on harness design, not just model quality",
+            "The repo doesn't state an exact public release date, and ships under a custom 'Kimi K3 License' rather than a standard open-source license — read the license file before assuming Apache/MIT-style terms"
+          ],
+          "symbol": "magnifyingglass",
+          "table": null,
+          "id": "3315662c-3319-465c-9fff-c2c5a49e8b97"
+        },
+        {
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "K3's headline claim isn't raw size — it's 2.5x better scaling efficiency than Kimi K2 via Stable LatentMoE routing, at 2.8T total / 104B active parameters",
+            "Mixing linear attention (KDA) with a smaller number of full attention layers (Gated MLA) is Moonshot's answer to making 1M-token context tractable",
+            "Vision is trained end-to-end via MoonViT-V2, not added later — and the whole checkpoint is quantization-aware trained for MXFP4/MXFP8 from the start",
+            "Treat self-reported agentic benchmarks as directional, not definitive — Moonshot's own disclosures about harness differences are worth reading before citing any single number"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null,
+          "id": "32bfa1cc-4636-4ce0-a557-c0640fa2b784"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "Kimi K3 has 2.8T total parameters. Roughly how many are active per token?",
+            "options": [
+              "2.8T (all of them)",
+              "104B (~3.7%)",
+              "896 (one per expert)",
+              "401M (the vision encoder only)"
+            ],
+            "correctIndex": 1,
+            "explanation": "K3 is a mixture-of-experts model: each token only activates 104B parameters (16 of 896 routed experts plus 2 shared experts), not the full 2.8T.",
+            "id": "5e1b1ee4-6029-4a08-b7fb-2e31e98c4255"
+          },
+          {
+            "prompt": "What does Moonshot's 'Stable LatentMoE' claim to improve over Kimi K2?",
+            "options": [
+              "Vision accuracy",
+              "Scaling efficiency (~2.5x)",
+              "License permissiveness",
+              "Context window size"
+            ],
+            "correctIndex": 1,
+            "explanation": "The README attributes a roughly 2.5x improvement in overall scaling efficiency to the Stable LatentMoE routing design, compared to Kimi K2.",
+            "id": "64f42908-739c-45fd-93ec-51a16857b633"
+          },
+          {
+            "prompt": "Why should you be cautious about K3's benchmark table at face value?",
+            "options": [
+              "The benchmarks are fabricated",
+              "Most K3 scores come from Moonshot's own harness while some competitor scores use different harnesses, per Moonshot's own disclosure",
+              "The model can't actually run any of those tasks",
+              "The table only covers vision tasks"
+            ],
+            "correctIndex": 1,
+            "explanation": "Moonshot itself discloses the harness mismatch and even reports that a competitor model hit fallback behavior on over a third of one benchmark's tasks in their run — a sign to treat cross-lab comparisons as directional.",
+            "id": "c70eea26-5336-4527-800a-cbdd776e941c"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "MoonshotAI/Kimi-K3 (official repository)",
+          "url": "https://github.com/MoonshotAI/Kimi-K3",
+          "id": "5c3a37a6-a089-4a4e-a3b8-76d5bc29555d"
+        }
+      ],
+      "heroImageURL": null,
+      "id": "9fbed515-c709-45c8-9577-e36ff288fdda",
+      "publishedDate": "2026-12-10T00:48:56Z"
+    },
+    {
       "title": "KV Cache: Why Serving LLMs Is a Memory Problem",
       "subtitle": "Every token a transformer remembers has to live somewhere in GPU memory — and that's what actually caps how many users you can serve",
       "category": "LLMs",
@@ -10825,398 +11252,6 @@
       ],
       "id": "1ac29c5e-2f23-41f3-a9bb-78c49085f811",
       "publishedDate": "2026-12-03T06:47:10Z"
-    },
-    {
-      "title": "Constrained Decoding: Making LLM Output Always Valid JSON",
-      "subtitle": "Stop retrying malformed tool calls — make invalid tokens impossible to generate.",
-      "category": "LLMs",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "constrained-decoding",
-        "structured-output",
-        "json-mode",
-        "tool-calling",
-        "grammars",
-        "inference"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "curlybraces",
-      "summary": "Prompting a model to 'please output valid JSON' still fails sometimes — a stray comma, an unescaped quote, a missing brace. Constrained decoding fixes this at the sampling step itself: it masks out every token that would violate a grammar before the model ever picks one, so invalid output becomes structurally impossible rather than merely discouraged.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "Why Ask Nicely When You Can Make It Impossible?",
-          "body": "Agent pipelines call tools with JSON arguments. One malformed brace breaks the parser downstream. Constrained decoding removes the failure mode instead of catching it after the fact.",
-          "bullets": [],
-          "symbol": "curlybraces",
-          "table": null,
-          "id": "103f52ae-c9d1-40af-805a-b4039a057a0e"
-        },
-        {
-          "kind": "problem",
-          "title": "Prompting Alone Has a Nonzero Failure Rate",
-          "body": "A system prompt that says 'respond only in JSON' is a request, not a constraint — the model still samples token-by-token from its full vocabulary.",
-          "bullets": [
-            "Long outputs compound risk: one bad token anywhere breaks the whole parse",
-            "Models trained mostly on prose can drift into explanatory text before or after the JSON block",
-            "Retry-on-parse-failure works but adds latency, cost, and an unbounded tail — rare failures still happen at scale",
-            "Fine-tuning for format compliance helps but never reaches 100%, and still costs a full extra training pass"
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null,
-          "id": "2e52e72f-48e5-46b0-9210-0b3c92c928a1"
-        },
-        {
-          "kind": "solution",
-          "title": "Mask Invalid Tokens Before Sampling",
-          "body": "A grammar (often JSON Schema or a context-free grammar) is compiled into a state machine. At each decoding step, the engine checks which tokens are valid continuations given the current state, then sets every other token's logit to -infinity before sampling.",
-          "bullets": [
-            "The model still chooses freely among whatever tokens remain legal — it isn't told what to say, only what it cannot say",
-            "Grammar state advances deterministically as each token is emitted, so checking stays cheap (a lookup, not a reparse)",
-            "Works with any sampling strategy (temperature, top-p) applied on top of the masked distribution",
-            "Implemented in inference engines and libraries: llama.cpp GBNF grammars, Outlines, Guidance, vLLM's structured-output backends, and native 'JSON mode'/'structured outputs' APIs from major model providers"
-          ],
-          "symbol": "lock.shield",
-          "table": null,
-          "id": "46409c4a-41cf-4782-964e-3bfdef8e9da5"
-        },
-        {
-          "kind": "architecture",
-          "title": "From Schema to Token Mask",
-          "body": "The pipeline runs once per generated token, not once per request.",
-          "bullets": [
-            "1) Compile a JSON Schema (or regex/CFG) into an automaton over the model's actual tokenizer vocabulary",
-            "2) At each step, intersect 'tokens valid from this automaton state' with the model's logits",
-            "3) Sample from the masked distribution, emit the token, advance the automaton state",
-            "4) Repeat until the automaton reaches an accept state — output is grammar-valid by construction"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null,
-          "id": "4edc8662-f579-4173-a4c0-03ea8a341677"
-        },
-        {
-          "kind": "comparison",
-          "title": "Three Ways to Get Structured Output",
-          "body": "Each trades reliability against flexibility and setup cost.",
-          "bullets": [],
-          "table": {
-            "headers": [
-              "Approach",
-              "Guarantee",
-              "Cost"
-            ],
-            "rows": [
-              [
-                "Prompt + hope",
-                "None — occasional malformed output",
-                "Free, but retries at scale"
-              ],
-              [
-                "Parse + retry loop",
-                "Eventually, with enough attempts",
-                "Extra latency, unbounded tail"
-              ],
-              [
-                "Constrained decoding",
-                "Always valid per grammar, every time",
-                "Grammar compile step + small per-token overhead"
-              ]
-            ]
-          },
-          "symbol": "tablecells",
-          "id": "15bcc314-b02a-47a7-83ff-446798f0971d"
-        },
-        {
-          "kind": "example",
-          "title": "Worked Example: A Weather Tool Call",
-          "body": "A tool expects {\"city\": string, \"unit\": \"celsius\"|\"fahrenheit\"}. Unconstrained, the model might emit {\"city\": \"Paris\", \"unit\": \"Celsius\"} — wrong casing, parser rejects it.",
-          "bullets": [
-            "With a JSON Schema enum [\"celsius\",\"fahrenheit\"] compiled into the grammar, the tokens for 'Celsius' (capital C) are never in the valid set after unit\": \"",
-            "The decoder can only continue toward 'celsius' or 'fahrenheit' — there is no token path to an invalid enum value",
-            "Net effect: zero schema-violation errors from this tool for this field, independent of prompt wording"
-          ],
-          "symbol": "cloud.sun",
-          "table": null,
-          "id": "d3bba5f9-bbb7-4ca6-bbe7-7880bd2f5663"
-        },
-        {
-          "kind": "problem",
-          "title": "Where It Falls Short",
-          "body": "Constraining the FORM doesn't constrain the CONTENT — and the mechanism has real costs.",
-          "bullets": [
-            "A grammar-valid JSON object can still contain a hallucinated city name or wrong value — structure is guaranteed, correctness is not",
-            "Per-step mask computation adds latency; very large or deeply nested schemas can slow decoding noticeably on some backends",
-            "Overly rigid grammars can force the model into a locally valid but globally worse answer if the true best completion would have violated the schema",
-            "Tokenizer-grammar mismatches (a token spans a grammar boundary) are a real implementation hazard — battle-tested libraries handle this, homegrown ones often don't"
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null,
-          "id": "b32532d3-80fb-4961-9dd2-9860f9bf718b"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": "Constrained decoding turns 'please follow the format' into 'cannot do otherwise' — a structural guarantee, not a behavioral habit.",
-          "bullets": [
-            "Use it whenever downstream code parses the output — tool calls, API arguments, database rows",
-            "It fixes FORM failures, not FACT failures — still validate and ground the content",
-            "Prefer a mature engine (vLLM, Outlines, native provider structured-output modes) over hand-rolled grammar compilation",
-            "Pairs naturally with tool-calling and agent pipelines: the schema you already define for a tool IS the grammar"
-          ],
-          "symbol": "checkmark.seal",
-          "table": null,
-          "id": "90aa7adb-9a1d-43a9-8524-b25fa53910f2"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "What does constrained decoding actually change about the model's generation process?",
-            "options": [
-              "It fine-tunes the model's weights to prefer JSON",
-              "It masks out logits for tokens that would violate the grammar at each decoding step",
-              "It adds a second LLM call that rewrites the output into JSON afterward",
-              "It lowers the temperature to zero so the model always picks the most likely token"
-            ],
-            "correctIndex": 1,
-            "explanation": "Constrained decoding works at sampling time: it computes which tokens are valid continuations given the grammar's current state and sets the logits of every other token to -infinity before the model samples. No weights change and no post-hoc rewrite happens.",
-            "id": "e238aaac-0a37-492c-a94d-61409086a108"
-          },
-          {
-            "prompt": "A tool call comes back as perfectly valid JSON matching the schema, but the 'city' field contains a city that doesn't exist. What does this tell you?",
-            "options": [
-              "Constrained decoding failed — this shouldn't be possible",
-              "The grammar was compiled incorrectly",
-              "This is expected — constrained decoding guarantees structural validity, not factual correctness",
-              "The model needs a lower temperature setting"
-            ],
-            "correctIndex": 2,
-            "explanation": "Constrained decoding only restricts which tokens are grammatically legal next; it has no mechanism for checking whether the content is true. Hallucinated-but-well-formed output is a known limitation, not a bug in the technique.",
-            "id": "1a0c57f4-dc6a-4b16-89b1-d7eb0bcee209"
-          },
-          {
-            "prompt": "Why is checking grammar validity at each decoding step cheap rather than slow, despite running on every single token?",
-            "options": [
-              "Because the grammar is only checked once, at the very end of generation",
-              "Because the automaton advances deterministically and each step is a state lookup, not a full reparse of the output so far",
-              "Because only the first and last tokens of the output are checked",
-              "Because GPUs skip grammar checking entirely during inference"
-            ],
-            "correctIndex": 1,
-            "explanation": "The schema/grammar is precompiled into a finite-state automaton. Each emitted token just advances the automaton to its next state, so determining the valid-token set at the next step is a lookup against that state — not a reparse of everything generated so far.",
-            "id": "c6caf07f-46bb-4a11-82cc-703baf4c0307"
-          }
-        ]
-      },
-      "references": [
-        {
-          "title": "Outlines: Structured Text Generation",
-          "url": "https://github.com/dottxt-ai/outlines",
-          "id": "3bc59a03-8f0e-4636-af7d-4aab5a6bbaae"
-        },
-        {
-          "title": "llama.cpp: GBNF Grammar-Constrained Generation",
-          "url": "https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md",
-          "id": "3ece0ea6-7213-4cb6-afab-27a10d418ed5"
-        }
-      ],
-      "id": "a8d01a0e-38ca-499a-80c9-fe2958d8076f",
-      "publishedDate": "2026-12-03T00:46:20Z"
-    },
-    {
-      "id": "d56cd4ac-8102-4990-bfac-8cc82c053285",
-      "title": "Reranking: The Second Pass That Fixes Retrieval",
-      "subtitle": "Vector search finds 50 candidates. Reranking picks the right 5.",
-      "category": "RAG",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "rag",
-        "reranking",
-        "retrieval",
-        "cross-encoder",
-        "vector-search",
-        "embeddings"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "arrow.up.arrow.down",
-      "summary": "Vector search (bi-encoders) is fast but coarse: it embeds query and document separately, so it misses fine-grained relevance signals. Reranking adds a slower, more accurate cross-encoder pass over just the top candidates, fixing ranking order before anything reaches the LLM's context window.",
-      "slides": [
-        {
-          "id": "0bac2224-eba8-43ee-8deb-27a5f43de3e8",
-          "kind": "cover",
-          "title": "Your Top-50 Isn't Your Top-5",
-          "body": "Vector search gets you close fast. It doesn't get you right. Most production RAG pipelines add a second model whose only job is fixing the order.",
-          "bullets": [],
-          "symbol": "arrow.up.arrow.down",
-          "table": null
-        },
-        {
-          "id": "fec30306-4f8b-4440-94a8-28b727295e3d",
-          "kind": "problem",
-          "title": "Bi-Encoders Compare Shadows, Not Substance",
-          "body": "A bi-encoder embeds the query and each document separately, then compares the two vectors with cosine similarity. It never lets the query and document 'see' each other.",
-          "bullets": [
-            "Query and doc are compressed into fixed vectors independently — no token-level interaction",
-            "Fast: one embedding per doc, precomputed; search is a nearest-neighbor lookup over millions in milliseconds",
-            "Blind spot: a doc relevant because of an exact entity, a negation, or a specific constraint can land at rank 20 instead of rank 1"
-          ],
-          "symbol": "eye.slash",
-          "table": null
-        },
-        {
-          "id": "31176ee6-7c66-4690-8f55-0678f7e7b64c",
-          "kind": "solution",
-          "title": "Cross-Encoders Read Both Texts Together",
-          "body": "A reranker feeds the query and a candidate document into the transformer at the same time, letting attention run across both. That joint view catches relevance signals cosine similarity throws away.",
-          "bullets": [
-            "Input is [query, document] concatenated — full cross-attention between the two",
-            "Output is a single relevance score per pair, not a vector to compare later",
-            "Too slow to run on a whole corpus — needs one full forward pass per candidate"
-          ],
-          "symbol": "arrow.triangle.merge",
-          "table": null
-        },
-        {
-          "id": "e1a6548d-c404-4520-a1c9-ef7629f45541",
-          "kind": "architecture",
-          "title": "The Standard Two-Stage Pipeline",
-          "body": "Nobody reranks a whole corpus. Retrieval narrows millions of docs to a shortlist cheaply; reranking spends its compute budget only on that shortlist.",
-          "bullets": [
-            "Stage 1 — ANN vector search: query → top 50-100 candidates (sub-millisecond index lookup)",
-            "Stage 2 — cross-encoder rerank: score each of those 50-100 pairs, re-sort",
-            "Stage 3 — keep the top 5-10 reranked results as the LLM's actual context"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "7ef26db1-0878-4f76-a3e4-581d0d9d72d9",
-          "kind": "comparison",
-          "title": "Two Models, Two Jobs",
-          "body": "They aren't interchangeable — one scales, the other discriminates.",
-          "bullets": [],
-          "table": {
-            "headers": [
-              "",
-              "Bi-encoder (retrieval)",
-              "Cross-encoder (reranker)"
-            ],
-            "rows": [
-              [
-                "Input",
-                "Query and doc embedded separately",
-                "Query and doc processed together"
-              ],
-              [
-                "Cost per candidate",
-                "One embedding, precomputed & indexed",
-                "One full forward pass, computed live"
-              ],
-              [
-                "Scales to",
-                "Millions of documents",
-                "Tens to hundreds of candidates"
-              ],
-              [
-                "Strength",
-                "Coarse recall at huge scale",
-                "Fine-grained relevance ordering"
-              ]
-            ]
-          },
-          "symbol": "tablecells"
-        },
-        {
-          "id": "154291fe-07e6-4e0f-8df1-acc9268a1cfd",
-          "kind": "example",
-          "title": "Worked Example: The Buried Exception Clause",
-          "body": "Query: \"What's our refund policy for enterprise customers after 90 days?\" Vector search returns 50 chunks that are all generically about 'refund policy' — most don't mention enterprise accounts or the 90-day window at all.",
-          "bullets": [
-            "Bi-encoder ranks by overall topical similarity — generic refund-policy chunks score high",
-            "Cross-encoder reads the full query against each chunk and rewards the one chunk mentioning BOTH 'enterprise' and '90 days'",
-            "That chunk jumps from rank ~30 to rank 1 — and is now what the LLM actually sees"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "63523895-2590-4656-909c-cc739ac1f4b8",
-          "kind": "problem",
-          "title": "When Reranking Can't Save You",
-          "body": "Reranking fixes ORDER, not RECALL. If the right document was never pulled into the candidate set in the first place, no amount of reranking brings it back.",
-          "bullets": [
-            "If recall@100 from stage 1 is poor, rerank all you want — the answer simply isn't in the pile",
-            "Adds real latency (another model call) and cost — skip it for latency-sensitive paths like autocomplete",
-            "Overkill for small corpora (a few hundred docs) where you can just retrieve more and let the LLM sort it out"
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null
-        },
-        {
-          "id": "e0b749f1-fb95-45ec-a11e-308b2ba18235",
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": "Retrieve-then-rerank is the default production RAG pattern for a reason: it spends cheap compute broadly and expensive compute narrowly.",
-          "bullets": [
-            "Bi-encoder = fast, coarse recall over the whole corpus",
-            "Cross-encoder = slow, precise ranking over a short list",
-            "Always measure NDCG/MRR before and after adding a reranker — the latency cost should buy a real quality gain",
-            "Open options exist at every budget: hosted rerank APIs, or open cross-encoder models you self-host"
-          ],
-          "symbol": "checkmark.seal",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "e3b626d5-10da-4730-8934-8cf15c490d7a",
-            "prompt": "Why do cross-encoder rerankers typically judge relevance better than bi-encoder vector similarity?",
-            "options": [
-              "They use higher-dimensional embeddings",
-              "They process the query and document together, capturing interactions a separately-computed similarity score misses",
-              "They are faster, so they can check more candidates",
-              "They don't require an initial retrieval step"
-            ],
-            "correctIndex": 1,
-            "explanation": "Cross-attention over both texts at once lets the model catch token-level signals — exact phrase matches, negation, specific constraints — that two independently-computed embeddings compressed into fixed vectors simply can't represent."
-          },
-          {
-            "id": "ac7a480b-c1e2-41de-875d-ba94927379bf",
-            "prompt": "Why don't production RAG systems run the cross-encoder reranker over the entire document corpus instead of just the top candidates?",
-            "options": [
-              "Cross-encoders can only be trained on small datasets",
-              "It would require one full transformer forward pass per candidate, which doesn't scale to millions of documents",
-              "Cross-encoders can't process long documents",
-              "Bi-encoders are always more accurate at scale"
-            ],
-            "correctIndex": 1,
-            "explanation": "A cross-encoder needs a live forward pass per query-document pair — there's no way to precompute and index it like a bi-encoder embedding. That cost only works on the small shortlist (tens to hundreds) that a cheap first-stage retriever returns."
-          },
-          {
-            "id": "b3c15251-c0ae-4727-88f0-8d4d72e51110",
-            "prompt": "A team adds a reranker but sees no quality improvement because the correct document was never in the top-100 candidates returned by vector search. What does this show?",
-            "options": [
-              "The reranker model is broken and should be replaced",
-              "Reranking only reorders an existing candidate set — if first-stage retrieval has poor recall, reranking can't compensate",
-              "The reranker needs a bigger training dataset",
-              "They should rerank with a smaller candidate set instead"
-            ],
-            "correctIndex": 1,
-            "explanation": "Reranking can only reshuffle what's already in the candidate pool. If recall@k from the first stage is the problem, the fix is improving retrieval itself — a better embedding model, a larger k, or hybrid search — not the reranker."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "6f43927d-6078-4f08-b36e-9176891a9e3c",
-          "title": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks (Reimers & Gurevych, 2019)",
-          "url": "https://arxiv.org/abs/1908.10084"
-        }
-      ],
-      "publishedDate": "2026-12-02T18:47:37Z"
     }
   ]
 }
