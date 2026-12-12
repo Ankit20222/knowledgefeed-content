@@ -1,6 +1,390 @@
 {
   "posts": [
     {
+      "title": "FlashAttention: The Same Math, Minus the Memory Wall",
+      "subtitle": "A GPU-memory trick that made long-context transformers practical",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "flashattention",
+        "attention",
+        "gpu",
+        "inference-optimization",
+        "transformers"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "bolt.fill",
+      "summary": "FlashAttention computes the exact same attention output as standard attention, just without ever writing the full sequence-length-squared attention matrix to slow GPU memory. By tiling the computation and tracking a running softmax, it turns attention from a memory-bandwidth-bound operation into a compute-bound one — cutting memory from O(n²) to O(n) and unlocking much longer context windows.",
+      "slides": [
+        {
+          "id": "d8af4dcf-c518-499d-b12b-33afa340fdf4",
+          "kind": "cover",
+          "title": "Same output, far less memory — how?",
+          "body": "FlashAttention doesn't change what attention computes. It changes how the GPU computes it — and that alone made training and serving models at much longer context lengths practical.",
+          "bullets": [],
+          "symbol": "bolt.fill",
+          "table": null
+        },
+        {
+          "id": "360bdf3f-0792-47d6-ad2d-f3c506d90520",
+          "kind": "problem",
+          "title": "Attention's real bottleneck is memory, not math",
+          "body": null,
+          "bullets": [
+            "Standard attention builds the full n×n matrix of attention scores for a sequence of length n, writes it to GPU high-bandwidth memory (HBM), then reads it back for softmax and the weighted sum",
+            "GPUs have far more raw compute (FLOPs) than memory bandwidth — an operation that spends most of its time moving data in and out of HBM runs far below the chip's real speed",
+            "That n×n matrix also means memory use grows quadratically with sequence length — doubling context length quadruples the memory the attention matrix alone needs",
+            "This is why longer context windows used to run out of memory long before they ran out of compute"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "84b1f849-a6d9-44f3-8c55-ba6167945f18",
+          "kind": "solution",
+          "title": "Tile the computation so it never leaves fast memory",
+          "body": "FlashAttention splits the query, key, and value matrices into small blocks sized to fit in the GPU's fast on-chip SRAM, and processes attention block-by-block instead of materializing the whole matrix at once.",
+          "bullets": [
+            "Each block's partial attention output is combined into a running result using an 'online softmax' — tracking a running maximum and running sum so earlier blocks can be rescaled correctly as new blocks arrive",
+            "The full n×n score matrix is never written to HBM — only small blocks pass through fast memory, and the final output is the same size as the input, not quadratic",
+            "This cuts attention's memory footprint from O(n²) to O(n), and cuts the number of slow HBM reads/writes — which is what actually determines wall-clock speed on modern GPUs"
+          ],
+          "symbol": "square.grid.3x3.fill",
+          "table": null
+        },
+        {
+          "id": "4bb14bf6-9e56-48de-bee5-69e82bd2755a",
+          "kind": "concept",
+          "title": "The trade: recompute instead of store",
+          "body": "Backpropagation normally needs the attention matrix from the forward pass. FlashAttention doesn't keep it around — it recomputes the needed values during the backward pass from the small per-block softmax statistics it already tracked.",
+          "bullets": [
+            "This spends extra FLOPs (recomputation) to avoid extra memory I/O — a good trade specifically because GPUs have compute to spare but limited memory bandwidth",
+            "The algorithm is 'IO-aware': it's explicitly designed around how many bytes move between HBM and SRAM, not just how many floating-point operations run",
+            "Critically, none of this is an approximation — the output is mathematically identical, up to floating-point rounding, to standard attention"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "table": null
+        },
+        {
+          "id": "df601bcf-2f43-469c-b524-67ff62842003",
+          "kind": "example",
+          "title": "Worked example: a 16K-token context window",
+          "body": "For one attention head processing a 16,384-token sequence, standard attention would materialize a 16,384 × 16,384 score matrix — over 268 million entries — in HBM. FlashAttention instead processes, say, 128×128 blocks at a time entirely within SRAM, updating a small running softmax state as each block passes through, so the full matrix never exists in memory at once.",
+          "bullets": [
+            "The output tensor is still exactly 16,384 rows — the savings are entirely in what has to be materialized along the way, not in the final result's size",
+            "This is exactly the gap that let context windows grow from a few thousand tokens to tens of thousands without a proportional memory blowup"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "table": null
+        },
+        {
+          "id": "f39afbb5-8ac9-426f-b87d-a622ee7563e7",
+          "kind": "comparison",
+          "title": "Standard attention vs. FlashAttention",
+          "body": null,
+          "bullets": [],
+          "symbol": "tablecells.fill",
+          "table": {
+            "headers": [
+              "",
+              "Standard attention",
+              "FlashAttention"
+            ],
+            "rows": [
+              [
+                "Memory for attention scores",
+                "O(n²) — grows quadratically with sequence length",
+                "O(n) — grows linearly"
+              ],
+              [
+                "Where the bottleneck sits",
+                "HBM reads/writes (memory-bandwidth bound)",
+                "GPU compute (compute bound)"
+              ],
+              [
+                "Backward pass",
+                "Reuses the stored n×n matrix",
+                "Recomputes blocks on the fly from saved statistics"
+              ],
+              [
+                "Output correctness",
+                "Exact",
+                "Exact — not an approximation"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "203a7273-e2ae-4cbc-8639-b517563cfc1b",
+          "kind": "problem",
+          "title": "Where it doesn't help — or doesn't apply",
+          "body": null,
+          "bullets": [
+            "The speedup comes from being memory-bandwidth-bound in the first place — for very short sequences, where the matrix already fits comfortably in fast memory, the gain shrinks",
+            "It requires a custom kernel built for the specific GPU architecture and precision in use; it isn't automatically available in every framework or on every accelerator",
+            "It optimizes the attention operation specifically — it does nothing for memory used by model weights, optimizer states, or activations elsewhere in the network, so it alone won't fix every out-of-memory error",
+            "Because it's a systems-level rewrite of how attention is computed, subtle numerical behavior in edge cases (e.g. certain masking patterns) has to be re-verified whenever it's adopted in a new codebase"
+          ],
+          "symbol": "xmark.octagon.fill",
+          "table": null
+        },
+        {
+          "id": "c075af1b-fa5f-419f-a191-efae00723f2a",
+          "kind": "takeaways",
+          "title": "An IO-aware rewrite, not a smaller model",
+          "body": null,
+          "bullets": [
+            "Attention's cost on real GPUs is dominated by moving data in and out of memory, not by floating-point math — so the fix is an IO-aware algorithm, not a smaller model",
+            "Tiling plus a running ('online') softmax lets attention be computed in blocks without ever materializing the full n×n matrix",
+            "Trading recomputation for reduced memory I/O is a net win precisely because GPUs have more spare compute than spare bandwidth",
+            "The result is exact, not approximate — which is why it was adopted as close to a drop-in replacement across modern transformer training and serving stacks"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "c5ef8069-9a13-4e72-a25d-27bb3aab1b07",
+            "prompt": "Why is standard attention slow on GPUs even though the underlying math isn't especially expensive?",
+            "options": [
+              "GPUs can't run matrix multiplications efficiently",
+              "It spends most of its time writing and reading the full n×n attention matrix to slow GPU memory (HBM), not on FLOPs",
+              "It requires too many attention heads",
+              "It only runs on CPUs"
+            ],
+            "correctIndex": 1,
+            "explanation": "GPUs have far more compute capacity than memory bandwidth. Standard attention materializes and shuttles a full n×n matrix through HBM, which makes it memory-bandwidth bound — the bottleneck is data movement, not arithmetic."
+          },
+          {
+            "id": "92c60cc4-f443-4fd0-b347-b4e327bb512e",
+            "prompt": "How does FlashAttention avoid ever storing the full attention matrix?",
+            "options": [
+              "It approximates attention scores to skip some tokens",
+              "It processes query/key/value in small tiles that fit in fast on-chip memory, combining results with a running ('online') softmax",
+              "It reduces the sequence length automatically",
+              "It stores the matrix on disk instead of in memory"
+            ],
+            "correctIndex": 1,
+            "explanation": "By tiling the computation and tracking a running maximum and sum, FlashAttention can correctly combine partial softmax results block by block, so only small tiles — never the full n×n matrix — pass through memory."
+          },
+          {
+            "id": "9e0522b7-481f-40c7-97f1-d224dc032671",
+            "prompt": "Is FlashAttention's output an approximation of standard attention?",
+            "options": [
+              "Yes, it trades a small amount of accuracy for speed",
+              "No — it computes the mathematically exact same result, just with a different memory access pattern",
+              "Yes, but only for sequences longer than 8K tokens",
+              "No, but it changes which tokens attend to which"
+            ],
+            "correctIndex": 1,
+            "explanation": "FlashAttention is an exact algorithm. It changes how the computation is organized on the GPU (tiling, recomputation during the backward pass) to minimize memory traffic, but the numerical result matches standard attention up to floating-point rounding."
+          }
+        ]
+      },
+      "references": [],
+      "id": "cb4da40a-cf70-42ef-8534-d7e25983d093",
+      "publishedDate": "2026-12-12T12:38:52Z"
+    },
+    {
+      "title": "Compute-Data Scaling Laws: Reused Tokens Aren't Free",
+      "subtitle": "A NeurIPS 2026 oral measures what a repeated or paraphrased token is actually worth",
+      "category": "AI Innovations",
+      "difficulty": "Advanced",
+      "postKind": "paper",
+      "tags": [
+        "scaling-laws",
+        "pretraining",
+        "llms",
+        "neurips",
+        "data-efficiency"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "chart.xyaxis.line",
+      "summary": "Classical compute-optimal scaling laws assume you can always buy more fresh training data. A NeurIPS 2026 oral paper from Microsoft Research New England introduces Compute-Data (CD) scaling laws and a token-effectiveness function that measures how much a repeated or paraphrased token is worth relative to a fresh one — and shows that effectiveness saturates, making classical compute allocation suboptimal once data, not compute, becomes the binding constraint.",
+      "slides": [
+        {
+          "id": "b85e981f-fc2c-476e-822c-dadbd7e02388",
+          "kind": "cover",
+          "title": "The hidden assumption behind every scaling law",
+          "body": "Chinchilla-style compute-optimal scaling laws tell you how to split a training budget between model size and data — but they assume fresh, high-quality tokens are always available to buy. What happens once that assumption breaks?",
+          "bullets": [],
+          "symbol": "chart.xyaxis.line",
+          "table": null
+        },
+        {
+          "id": "695b358d-0a61-4eba-8fb4-1a1c6d42d810",
+          "kind": "problem",
+          "title": "Compute is outrunning high-quality data",
+          "body": null,
+          "bullets": [
+            "Classical compute-optimal scaling (data grows with compute) and data-optimal scaling (a fixed corpus, compute grows unbounded) are usually treated as separate regimes",
+            "In practice, many training runs now sit in between: compute keeps growing while the supply of genuinely new, high-quality tokens does not",
+            "Teams respond by reusing data — multi-epoch repetition or paraphrasing existing text into 'new' tokens — but nothing in classical scaling laws says how much a reused token is actually worth",
+            "Without that measure, compute allocation decisions (model size vs. data vs. epochs) are effectively guesses"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "95bc59d1-5676-41d3-8927-1a54a56f6212",
+          "kind": "solution",
+          "title": "A token-effectiveness function, not just a token count",
+          "body": "The paper's core move is introducing η (eta): a function that measures how much a derived token — one produced by repeating or paraphrasing existing data — is worth relative to one fresh token, scaled continuously between 'as good as new' and 'worthless'.",
+          "bullets": [
+            "η depends on model size, the tokens-per-parameter ratio, and how much derived data is already mixed into the corpus — it is not a single fixed discount rate",
+            "Compute-Data (CD) scaling laws connect the two classical extremes: compute-optimal scaling and data-optimal scaling become special cases of one framework",
+            "Tested on models from 14M to 600M parameters trained on the Dolma-3 corpus, using both multi-epoch repetition and paraphrasing as ways to generate derived tokens"
+          ],
+          "symbol": "function",
+          "table": null
+        },
+        {
+          "id": "e843aacb-0e90-4884-b897-1a593445f1d4",
+          "kind": "concept",
+          "title": "Three regimes decide what's worth optimizing",
+          "body": "The framework splits training into regimes depending on which resource is actually the binding constraint — compute, data, or model capacity — rather than assuming one global optimum applies everywhere.",
+          "bullets": [
+            "Compute-bound: data is abundant relative to available compute, so classical compute-optimal allocation still roughly holds",
+            "Data-bound: high-quality tokens are the scarce resource, and token-effectiveness becomes the deciding factor in whether to repeat data or shrink the model",
+            "Model-bound: model capacity itself limits how much more either compute or data can help",
+            "Which regime a given run falls into changes what the 'optimal' compute split even means — a single scaling exponent can't capture all three"
+          ],
+          "symbol": "square.grid.3x3.fill",
+          "table": null
+        },
+        {
+          "id": "ca4015cc-79c9-453a-ace2-c4e6f4a2ca2e",
+          "kind": "example",
+          "title": "Worked example: when repeating data stops paying off",
+          "body": "Imagine a 600M-parameter model that has already seen its corpus once. Training longer by repeating that same data for a second and third epoch keeps adding tokens — but the paper's measurements show each additional pass is worth less than the one before, and that effectiveness shrinks further the more derived data is already mixed in.",
+          "bullets": [
+            "This is why 'just train for more epochs' isn't a free lever — the effectiveness of a repeated token saturates well before it reaches zero marginal value",
+            "The same logic applies to paraphrasing: generating synthetic rewrites of existing text produces derived tokens with their own (lower) effectiveness, not a clean substitute for fresh data",
+            "Diminishing returns show up when scaling model size too — substituting compute for data runs into the same wall, just from the other direction"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "table": null
+        },
+        {
+          "id": "c541e898-f599-42c7-8a9e-6133cf718c99",
+          "kind": "comparison",
+          "title": "Classical scaling laws vs. the CD framework",
+          "body": null,
+          "bullets": [],
+          "symbol": "tablecells.fill",
+          "table": {
+            "headers": [
+              "",
+              "Classical compute-optimal",
+              "Compute-Data (CD) scaling"
+            ],
+            "rows": [
+              [
+                "Core assumption",
+                "Fresh data is always available to buy",
+                "Data supply can be the binding constraint"
+              ],
+              [
+                "Treats repeated/paraphrased tokens as",
+                "Equivalent to fresh tokens (implicitly)",
+                "Worth less, via an explicit effectiveness function η"
+              ],
+              [
+                "Best allocation",
+                "One fixed compute/data/model split",
+                "Depends on which regime — compute-, data-, or model-bound — you're in"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "ef27e2dc-b00d-4621-8f9f-8c36f00086e9",
+          "kind": "problem",
+          "title": "What this result doesn't yet tell you",
+          "body": null,
+          "bullets": [
+            "Experiments top out at 600M parameters — multiple orders of magnitude below frontier-scale pretraining runs, so the exact shape of η at that scale is extrapolation, not a measured fact",
+            "Heavy multi-epoch repetition carries its own known risk — memorization of the repeated examples — that a pure effectiveness score doesn't fully capture",
+            "The paper doesn't hand teams a drop-in replacement formula for Chinchilla-style scaling laws; it demonstrates that classical allocation is suboptimal 'in most practically relevant settings' without specifying one universal correction",
+            "Paraphrasing-based derived tokens depend heavily on the quality of whatever model generates the paraphrases — a weak paraphraser could make that specific result look worse than repetition"
+          ],
+          "symbol": "xmark.octagon.fill",
+          "table": null
+        },
+        {
+          "id": "8a67c9ff-0613-4c6c-9256-7ae231a08fac",
+          "kind": "takeaways",
+          "title": "A reused token is not a fresh token",
+          "body": null,
+          "bullets": [
+            "A fresh token and a repeated/paraphrased token are not interchangeable — their relative worth is a measurable function (η), not a constant",
+            "Token effectiveness saturates: beyond a point, more epochs or more paraphrased rewrites stop buying meaningful model improvement",
+            "Training now has (at least) three regimes — compute-bound, data-bound, model-bound — and the right lever to pull depends on which one you're actually in",
+            "Treat 'add more compute' and 'add more epochs' as two different bets, each with diminishing returns, not an interchangeable budget"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "c0dd8411-a42e-4513-bb0a-0b6b94fbd317",
+            "prompt": "What problem do classical compute-optimal scaling laws (like Chinchilla's) assume away?",
+            "options": [
+              "That bigger models always need more GPUs",
+              "That fresh, high-quality training data is always available to buy as compute grows",
+              "That training data has to be in English",
+              "That more attention heads always help"
+            ],
+            "correctIndex": 1,
+            "explanation": "Classical compute-optimal scaling laws divide a fixed budget between model size and data under the assumption that you can always acquire more fresh tokens. The CD framework targets exactly the case where that assumption fails and compute outgrows the data supply."
+          },
+          {
+            "id": "6d14dbd9-3520-4cb8-8da1-6963af1ebb1e",
+            "prompt": "What does the token-effectiveness function η actually measure?",
+            "options": [
+              "The FLOPs cost of training on one token",
+              "How much a repeated or paraphrased ('derived') token is worth relative to one fresh token",
+              "The number of epochs a model has trained for",
+              "The vocabulary size of the tokenizer"
+            ],
+            "correctIndex": 1,
+            "explanation": "η is a continuous measure of value, not a yes/no label — a derived token can be anywhere from almost as useful as a fresh one to nearly worthless, depending on model size, tokens-per-parameter ratio, and how much derived data is already in the mix."
+          },
+          {
+            "id": "ecd21d62-e04d-4880-840b-6b1a3fb29062",
+            "prompt": "According to the paper, why can't a single 'optimal compute split' apply to every training run?",
+            "options": [
+              "Because GPUs vary by manufacturer",
+              "Because training always eventually becomes data-bound after enough epochs",
+              "Because whether a run is compute-bound, data-bound, or model-bound changes what allocation is actually optimal",
+              "Because paraphrasing is always better than repetition"
+            ],
+            "correctIndex": 2,
+            "explanation": "The paper splits training into compute-bound, data-bound, and model-bound regimes. Which one applies determines whether adding compute, finding more data, or growing the model is the lever actually worth pulling — so one fixed allocation rule can't be optimal everywhere."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "1584a9a1-ba49-4653-8f1f-a24fd8800270",
+          "title": "Bridging Compute- and Data-Optimal Pretraining — Microsoft Research",
+          "url": "https://www.microsoft.com/en-us/research/publication/bridging-compute-and-data-optimal-pretraining/"
+        },
+        {
+          "id": "beda0355-5330-4b87-a578-bf939f24a868",
+          "title": "Bridging Compute- and Data-Optimal Pretraining (arXiv:2607.25271)",
+          "url": "https://arxiv.org/abs/2607.25271"
+        }
+      ],
+      "id": "657e0d90-33df-4386-8cb3-4d95dac71443",
+      "publishedDate": "2026-12-12T12:38:52Z"
+    },
+    {
       "title": "Context Engineering: Curating What an Agent Sees",
       "subtitle": "Prompting is one line item in a much bigger token budget",
       "category": "AI Agents",
@@ -10786,364 +11170,6 @@
       "references": [],
       "id": "b9f1a810-4f98-48f7-a8fb-1f08c14b9ed7",
       "publishedDate": "2026-12-05T18:47:36Z"
-    },
-    {
-      "title": "Claude Agents Crack Two Open Black Hole Physics Problems",
-      "subtitle": "Six weeks of autonomous agents settled a 1999 question and nailed an exact bound physicists had chased since 2009.",
-      "category": "AI Innovations",
-      "difficulty": "Advanced",
-      "postKind": "paper",
-      "tags": [
-        "physics",
-        "ai-for-science",
-        "research-agents",
-        "theoretical-physics",
-        "claude"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "atom",
-      "summary": "Anthropic let Claude propose its own open problems in black hole physics, then ran background agents on them for six weeks with no special scaffolding. The agents settled a 20-plus-year-old question about quantum black hole formation and derived a new, provably optimal bound in the modular bootstrap — both checked independently and reviewed by a physicist before publication.",
-      "slides": [
-        {
-          "id": "b8ea73e6-07f2-425e-9dfb-af9d5a641702",
-          "kind": "cover",
-          "title": "22 Questions, 6 Weeks, 2 Real Results",
-          "body": "Anthropic asked Claude to list open problems in black hole physics as a side project. Claude proposed 22. Six weeks of background agent work later, two of them were solved.",
-          "bullets": [],
-          "symbol": "atom"
-        },
-        {
-          "id": "c60906c2-b026-4a34-a7c5-b029a180fc23",
-          "kind": "problem",
-          "title": "Two Questions Physicists Couldn't Close",
-          "body": null,
-          "bullets": [
-            "Hawking & Page (1983): a model universe flips abruptly from a gas of particles to a black hole as it heats up — but does the quantum (N=4 Super Yang-Mills) version of this transition stay sharp, or go smooth? Open since 1999.",
-            "The deciding calculation hinged on a single number three loops deep, involving thousands of Feynman diagrams — a 2005 team finished it for a simpler cousin theory but never for the real one.",
-            "Separately: the 'modular bootstrap' rules out impossible theories of 3D quantum gravity by capping the mass of the lightest black hole. The best proven ceiling had been stuck at c/8.5 since 2019."
-          ],
-          "symbol": "questionmark.circle"
-        },
-        {
-          "id": "69ff33e4-377c-4e5d-bed8-6dc92e878641",
-          "kind": "solution",
-          "title": "How the Agents Actually Worked",
-          "body": null,
-          "bullets": [
-            "Claude generated the 22 candidate problems unprompted after a researcher just asked it to look for some.",
-            "Each problem got its own background agent; agents could read each other's progress notes and borrow ideas across problems.",
-            "The run took about six weeks with no special setup — just time, and permission to collaborate.",
-            "The bootstrap breakthrough arrived sideways: an agent working on an unrelated sphere-packing problem (reproducing a proof an OpenAI model had made) found a pattern that transferred straight into the black hole bound."
-          ],
-          "symbol": "gearshape.2"
-        },
-        {
-          "id": "8a24c18f-6441-4766-abe3-2811e40e4632",
-          "kind": "concept",
-          "title": "The Two Results",
-          "body": null,
-          "bullets": [
-            "Hawking-Page: Claude showed the quantum transition is abrupt at both weak and strong coupling — evidence that black hole formation is built into the underlying quantum theory, not just general relativity.",
-            "Modular bootstrap: an exact formula giving a ceiling of c/9.1266 on the lightest black hole's mass, proven to be the best this particular method can ever produce.",
-            "The bootstrap win wasn't smooth — an earlier attempt failed across 61 parallel tries before the sphere-packing insight cracked it."
-          ],
-          "symbol": "function"
-        },
-        {
-          "id": "60485602-bf4e-4eca-82cd-9d5cf84986bd",
-          "kind": "comparison",
-          "title": "The Bootstrap Bound, Tightened Over 17 Years",
-          "body": null,
-          "bullets": [
-            "Real black holes only start appearing at c/12 — closing that remaining gap is still an open problem."
-          ],
-          "symbol": "chart.xyaxis.line",
-          "table": {
-            "headers": [
-              "Year",
-              "Source",
-              "Bound on lightest black hole mass"
-            ],
-            "rows": [
-              [
-                "2009",
-                "Hellerman (human)",
-                "c/6"
-              ],
-              [
-                "2019",
-                "Numerical study",
-                "≈ c/9.1"
-              ],
-              [
-                "2019",
-                "Hartman, Mazáč, Rastelli (human)",
-                "c/8.5"
-              ],
-              [
-                "2026",
-                "Claude agents",
-                "c/9.1266 (exact, proven optimal)"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "4554a7df-e291-4f99-a9f2-54dff558eef6",
-          "kind": "example",
-          "title": "Checking an AI's Physics Homework",
-          "body": null,
-          "bullets": [
-            "The Hawking-Page number was computed independently by two separate agents using different methods — and they matched.",
-            "A physicist who'd tried the same problem by hand with Claude on his own reached the same answer, after the research agent had already found it first.",
-            "The modular bootstrap proof was formally verified in the Lean proof assistant, and a physicist reviewed every main result before anything was published."
-          ],
-          "symbol": "checkmark.seal"
-        },
-        {
-          "id": "8cc1e775-aaa1-416d-b209-8a9b98f5904c",
-          "kind": "concept",
-          "title": "Where This Doesn't Reach",
-          "body": null,
-          "bullets": [
-            "Hawking-Page is only nailed down at weak and strong coupling — the intermediate regime, and string theory's 'Hagedorn transition,' remain open.",
-            "The bootstrap bound ignores black hole spin, so it only covers the simplest version of the problem, and it still can't reach c/12.",
-            "Neither result describes our actual universe or has any practical use — both are controlled, idealized toy problems.",
-            "Every figure here is self-reported by Anthropic; no independent lab has replicated it yet."
-          ],
-          "symbol": "exclamationmark.triangle"
-        },
-        {
-          "id": "69f291e1-ff0c-43e3-b2e0-be29185c93b3",
-          "kind": "takeaways",
-          "title": "What Actually Changed",
-          "body": null,
-          "bullets": [
-            "Two genuine, decades-old gaps in a mathematically rigorous field got closed — not benchmark wins, real physics results with preprints attached.",
-            "The real headline is procedural: six weeks of loosely-supervised, collaborating background agents, verified redundantly and formally, is now enough to do this kind of work.",
-            "The limits matter as much as the wins — the method still can't touch the regime where real black holes actually live."
-          ],
-          "symbol": "flag.checkered"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "599e9e4e-8034-4d9f-b597-f9d6e19a104d",
-            "prompt": "What company's AI model originally produced the sphere-packing proof that indirectly led to cracking the modular bootstrap problem?",
-            "options": [
-              "Anthropic's Claude",
-              "OpenAI",
-              "Google DeepMind",
-              "Meta AI"
-            ],
-            "correctIndex": 1,
-            "explanation": "A Claude agent working on an unrelated sphere-packing problem found a method that reproduced a proof originally made by an OpenAI model — that same method then transferred to the black hole bound."
-          },
-          {
-            "id": "22688a7a-c78a-4e39-8654-ae83855773a7",
-            "prompt": "What ceiling did Claude's agents derive for the lightest black hole's mass in the modular bootstrap problem?",
-            "options": [
-              "c/6",
-              "c/8.5",
-              "c/9.1266, proven optimal for the method",
-              "c/12"
-            ],
-            "correctIndex": 2,
-            "explanation": "Claude found an exact formula giving c/9.1266 and proved it's the best bound this particular bootstrap method can ever produce — though real black holes only appear at c/12, so the deeper question stays open."
-          },
-          {
-            "id": "606edb7c-8749-4de1-a6b9-38428460d014",
-            "prompt": "How did Anthropic verify the results weren't hallucinated or wrong?",
-            "options": [
-              "They trusted the agents' self-reports",
-              "Independent agents re-derived the answers with different methods, Lean formally checked the bootstrap proof, and a physicist reviewed every result",
-              "They checked whether the paper would pass peer review before publishing",
-              "A separate LLM graded the accuracy of the final writeup"
-            ],
-            "correctIndex": 1,
-            "explanation": "Verification was layered: redundant independent computation for the Hawking-Page result, formal proof-checking in Lean for the bootstrap bound, and human physicist review of every main claim before publication."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "ea973a96-d137-4e92-bd62-b0bcf7b85f94",
-          "title": "Claude Fable 5.2 solves two open problems in the physics of black holes",
-          "url": "https://www.anthropic.com/research/claude-black-hole-physics"
-        }
-      ],
-      "id": "a5ed5cb9-27c1-4bc0-a9b5-31f435111513",
-      "publishedDate": "2026-12-05T12:50:44Z"
-    },
-    {
-      "title": "Quine: A World Model That Picks Your Next Lab Experiment",
-      "subtitle": "Microsoft Research's biology system narrowed thousands of drug candidates to a handful in one weekend.",
-      "category": "AI Innovations",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "biology",
-        "world-models",
-        "drug-discovery",
-        "microsoft-research",
-        "ai-for-science"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "flask.fill",
-      "summary": "Quine is Microsoft Research's experimental world model of biology, built with researchers at the Broad Institute, that predicts how cells respond to interventions and closes the loop with real wet-lab experiments. In a pancreatic cancer case study, it narrowed thousands of candidate compounds to a validated handful in about one weekend — with access currently limited to a small Fellows program.",
-      "slides": [
-        {
-          "id": "d38b30a9-ed09-47bc-a42f-8cf430bc42b6",
-          "kind": "cover",
-          "title": "Microsoft's New World Model Thinks Like a Biologist",
-          "body": "Quine pairs a multimodal model of biology with a closed loop to the wet lab — turning a scientist's question into ranked experiments, then learning from what comes back.",
-          "bullets": [],
-          "symbol": "flask.fill"
-        },
-        {
-          "id": "b2f26701-9b60-49fe-b44f-737fea66f356",
-          "kind": "problem",
-          "title": "Biology Experiments Are Slow, Expensive, and Siloed",
-          "body": null,
-          "bullets": [
-            "Testing even one compound's effect on real cells costs real wet-lab time and money — nobody can try everything.",
-            "Separate specialist AI models already exist for genomics, protein structure, chemistry, and imaging — but they don't share evidence with each other.",
-            "Scientists need a way to rank thousands of candidates before committing scarce lab resources to the handful worth actually testing."
-          ],
-          "symbol": "hourglass"
-        },
-        {
-          "id": "8a3de8c9-ada2-4b45-9f19-04c6f2c13ea9",
-          "kind": "solution",
-          "title": "One Model, Five Data Types, a Feedback Loop",
-          "body": null,
-          "bullets": [
-            "Quine's world model learns shared representations across genomics, protein structure/function, chemistry, RNA/cell state, and bioimaging — trained jointly, not as five separate specialist models.",
-            "A harness orchestrates reasoning models, scientific tools, and literature search around that world model.",
-            "Closed loop: a scientist's question becomes computational proposals, those get tested in the lab, and the measurements sharpen both the next question and the model itself."
-          ],
-          "symbol": "arrow.triangle.2.circlepath"
-        },
-        {
-          "id": "83b8d35a-2c88-487e-b7aa-d12a4f01dc4f",
-          "kind": "example",
-          "title": "Case Study: Pancreatic Cancer Cells",
-          "body": null,
-          "bullets": [
-            "Target: shifting pancreatic ductal adenocarcinoma (PDAC) cells between tumor states, using patient-derived lab models.",
-            "Quine screened thousands of compounds; a handful were selected for real lab validation.",
-            "For the 'classical-to-basal' shift, the top-ranked compounds produced the largest actual shifts measured in lab assays.",
-            "Some of the winning compounds had unexpected mechanisms of action — a possible lead for drug repurposing.",
-            "Quine also predicted cells could be pushed toward a third, distinct phenotype beyond the usual two — and the lab experiments backed that up.",
-            "Narrowing thousands of candidates down to validated hits reportedly took about one weekend."
-          ],
-          "symbol": "flask.fill"
-        },
-        {
-          "id": "f069551c-00bb-4516-a121-3e7391546417",
-          "kind": "comparison",
-          "title": "The Model Knew Which Direction Was Harder",
-          "body": null,
-          "bullets": [
-            "The model's own confidence lined up with a real asymmetry in how hard each biological transition actually is to achieve."
-          ],
-          "symbol": "arrow.left.arrow.right",
-          "table": {
-            "headers": [
-              "Transition",
-              "Quine's Prediction",
-              "Lab Result"
-            ],
-            "rows": [
-              [
-                "Classical → basal",
-                "Strong effect from top-ranked compounds",
-                "Confirmed — largest measured shifts"
-              ],
-              [
-                "Basal → classical",
-                "Predicted a weaker effect",
-                "Harder to achieve — matched the hedge"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "b5d4c169-25d6-4952-bcec-f508bf45a0e9",
-          "kind": "concept",
-          "title": "Read the Fine Print",
-          "body": null,
-          "bullets": [
-            "Research tool only — not for clinical or medical use; outputs still require expert review and lab validation.",
-            "Microsoft's own authors say the world model will never perfectly capture biology; it only has to be useful enough to design the next experiment.",
-            "Access is deliberately narrow: a Quine Fellows program and select research collaborations, with internal review built in — no public API.",
-            "No accuracy or benchmark percentages were published; the showcased numbers are 'thousands' screened and a 'handful' validated, not a scored benchmark."
-          ],
-          "symbol": "exclamationmark.triangle"
-        },
-        {
-          "id": "0dd573ef-0811-481f-921c-af5089357551",
-          "kind": "takeaways",
-          "title": "Why This Matters Beyond Biology",
-          "body": null,
-          "bullets": [
-            "The core idea — one joint world model instead of siloed specialist models, wired into a real feedback loop with reality — generalizes well past biology.",
-            "Compressing a months-long narrowing process into a weekend is the actual headline, not any single benchmark score.",
-            "It's still an early, access-gated research preview, not a product anyone can call today."
-          ],
-          "symbol": "flag.checkered"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "511021c7-cf20-4b17-9ed6-9e990c068187",
-            "prompt": "What does Quine's world model do differently from stacking separate specialist AI models?",
-            "options": [
-              "It only uses genomic sequence data",
-              "It learns shared representations across genomics, protein, chemistry, RNA/cell state, and imaging data, trained jointly",
-              "It's a single large language model fine-tuned on biology textbooks",
-              "It aggregates crowd-sourced lab notebooks"
-            ],
-            "correctIndex": 1,
-            "explanation": "Training jointly across modalities lets evidence from one data type, like imaging, inform predictions in another, like chemistry — instead of running isolated single-domain models that never talk to each other."
-          },
-          {
-            "id": "a6a04c53-ed09-46fb-8d00-b8ebcd7c6ed4",
-            "prompt": "In the pancreatic cancer case study, about how long did it take to go from thousands of candidates to validated lab hits?",
-            "options": [
-              "About a year",
-              "Several months",
-              "About one weekend",
-              "Quine hasn't been tested on real cells yet"
-            ],
-            "correctIndex": 2,
-            "explanation": "The narrowing-to-validation process reportedly took about one weekend, versus the months such screening traditionally takes."
-          },
-          {
-            "id": "5e271ca0-a5ff-45b1-be25-9b848596737c",
-            "prompt": "Which statement best matches Quine's own stated limitations?",
-            "options": [
-              "It's ready for clinical use today",
-              "It perfectly models all of biology",
-              "It's an experimental research tool whose outputs still need expert review and lab validation, with deliberately limited access",
-              "It replaces the need for wet-lab experiments entirely"
-            ],
-            "correctIndex": 2,
-            "explanation": "Microsoft is explicit that Quine is research-only, requires expert review of its outputs, and is currently gated to a small Fellows program rather than open access."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "a83544dc-20fa-40d1-a4d1-65a7fd90e058",
-          "title": "Introducing Quine: An AI research system designed for the complexity of biology",
-          "url": "https://www.microsoft.com/en-us/research/blog/introducing-quine-an-ai-research-system-designed-for-the-complexity-of-biology/"
-        }
-      ],
-      "id": "8f62fe25-2783-4a73-bae8-56c335924a27",
-      "publishedDate": "2026-12-05T12:50:44Z"
     }
   ]
 }
