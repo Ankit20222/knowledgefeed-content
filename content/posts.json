@@ -1,6 +1,566 @@
 {
   "posts": [
     {
+      "title": "Agent Memory: What to Keep, What to Forget, and Where",
+      "subtitle": "Context windows aren't memory — here's the real architecture behind agents that remember.",
+      "category": "AI Agents",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "ai-agents",
+        "memory",
+        "architecture",
+        "rag",
+        "agent-design"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "externaldrive.fill.badge.timemachine",
+      "summary": "Treating the context window as an agent's memory produces agents that either forget everything between sessions or get bloated with irrelevant history. Real agent memory separates working, episodic, semantic, and procedural memory — each with its own store, write policy, and retrieval strategy.",
+      "slides": [
+        {
+          "id": "6b024c95-7838-4ea3-acaf-b81c544c84f0",
+          "kind": "cover",
+          "title": "Your Agent's Context Window Is Not Its Memory",
+          "body": "Treat them as the same thing and you get an agent that forgets everything between sessions, or one so bloated with history it can't reason. Real agent memory is a separate system with its own read/write policy.",
+          "bullets": [
+            "Working memory = the context window: ephemeral, expensive per token",
+            "Long-term memory = a separate store the agent explicitly reads from and writes to: persistent, cheap at rest"
+          ],
+          "symbol": "externaldrive.fill.badge.timemachine",
+          "table": null
+        },
+        {
+          "id": "2c48bd53-e3db-4f3e-96f0-8259aceebd0e",
+          "kind": "concept",
+          "title": "Four Kinds of Memory, Borrowed From Cognitive Science",
+          "body": "Most production agent frameworks implement some mix of these, even when they don't use these names.",
+          "bullets": [
+            "Working memory — the current context window: conversation so far, retrieved documents, tool outputs. Gone when the session ends unless saved.",
+            "Episodic memory — a log of past episodes ('Tuesday: user asked for a refund, approved'). Usually a vector store or structured DB, retrieved by similarity or recency.",
+            "Semantic memory — distilled facts and preferences extracted FROM episodes ('prefers email over SMS'). Smaller, denser, and far cheaper to retrieve than raw episodes.",
+            "Procedural memory — learned skills or reusable plans ('the 5-step flow that resolves a refund'), often stored as prompts or code rather than text facts."
+          ],
+          "symbol": "square.stack.3d.up.fill",
+          "table": null
+        },
+        {
+          "id": "e6836b48-0d74-448f-868b-505db9e57f1e",
+          "kind": "architecture",
+          "title": "The Write Path: What Actually Gets Saved",
+          "body": "Writing everything to long-term memory is how agents end up retrieving garbage. Production systems filter aggressively before anything is persisted.",
+          "bullets": [
+            "Summarize before storing: compress a 20-turn conversation into 2-3 sentences of durable fact, not the raw transcript.",
+            "Salience filtering: only write what's likely to matter later (explicit preferences, decisions, outcomes) — not small talk or retries.",
+            "Deduplication and conflict resolution: a new fact ('moved to Chicago') should overwrite the old one ('lives in Boston'), not pile up alongside it.",
+            "Write triggers are usually asynchronous — after the session ends or on a schedule — so memory writes don't add latency to the live interaction."
+          ],
+          "symbol": "square.and.pencil",
+          "table": null
+        },
+        {
+          "id": "2a1e4c51-adb8-442a-89df-3a49e0e61b67",
+          "kind": "architecture",
+          "title": "The Read Path: Retrieval Is the Real Bottleneck",
+          "body": "At inference time, the agent must decide what from long-term memory, if anything, belongs in this turn's context window.",
+          "bullets": [
+            "Retrieved memory competes for the same context budget as the task's own documents and tool outputs — pulling in too much crowds out what matters right now.",
+            "Hybrid retrieval (recency + relevance + importance) usually beats pure similarity search for memory specifically, because the most similar memory isn't always the most useful one.",
+            "Some frameworks inject a standing 'memory summary' every turn (cheap, always present) and run on-demand deep retrieval only when the task clearly needs it (expensive, situational)."
+          ],
+          "symbol": "magnifyingglass",
+          "table": null
+        },
+        {
+          "id": "2f0032a0-194c-4f8a-8ad6-44ad8a5ba167",
+          "kind": "comparison",
+          "title": "Where to Put Each Kind of Memory",
+          "body": null,
+          "bullets": [
+            "Picking the wrong store for the wrong type is the most common agent-memory bug — e.g. storing semantic facts in a vector DB makes simple updates ('user moved') needlessly fuzzy and hard to overwrite precisely."
+          ],
+          "symbol": "square.grid.2x2",
+          "table": {
+            "headers": [
+              "Memory type",
+              "Typical store",
+              "Lifespan"
+            ],
+            "rows": [
+              [
+                "Working",
+                "Context window / prompt",
+                "One turn to one session"
+              ],
+              [
+                "Episodic",
+                "Vector DB / log store",
+                "Months, until pruned"
+              ],
+              [
+                "Semantic",
+                "Key-value store or small DB",
+                "Until explicitly updated"
+              ],
+              [
+                "Procedural",
+                "Prompt library / code",
+                "Until the skill is revised"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "798fe737-54e5-41ea-a00f-b978381684b7",
+          "kind": "example",
+          "title": "Example: A Support Agent Across Three Sessions",
+          "body": "Session 1: a user reports a billing issue and mentions they're on the annual plan. Session 2, a week later, is a fresh conversation with no shared context window.",
+          "bullets": [
+            "Without memory: the agent re-asks which plan the user is on — every session starts from zero.",
+            "With episodic + semantic memory: a retrieval pass surfaces 'billing issue, resolved, annual plan' as a one-line fact before the agent even reads the new message.",
+            "Session 3: the user asks to downgrade. The write path updates the semantic fact to 'monthly plan' — overwriting, not appending to, the old one."
+          ],
+          "symbol": "person.2.fill",
+          "table": null
+        },
+        {
+          "id": "a71cbb8b-805f-4bed-af0b-28873c472ab9",
+          "kind": "concept",
+          "title": "When Memory Hurts More Than It Helps",
+          "body": "Memory isn't free — every stored fact is a future retrieval cost and a potential source of staleness.",
+          "bullets": [
+            "Stale memory is worse than no memory: an agent confidently acting on a preference the user changed months ago erodes trust fast.",
+            "Over-retrieval wastes context budget and can actively distract the model from the current task — more injected memory isn't always better reasoning.",
+            "For single-session, stateless tasks (one-off Q&A, simple tool calls), skip long-term memory entirely — the complexity and staleness risk isn't worth it."
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null
+        },
+        {
+          "id": "9f62f900-b969-4006-ab79-89eb6921cfb3",
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "Context window = working memory. Everything else needs its own store, write policy, and retrieval strategy.",
+            "Summarize and filter before writing — raw transcripts make for expensive, noisy long-term memory.",
+            "Match the store to the memory type: episodic needs similarity search, semantic needs precise overwrite, procedural often doesn't belong in a database at all.",
+            "Stale or over-retrieved memory can make an agent worse, not better — memory is a tool to use selectively, not a default to maximize."
+          ],
+          "symbol": "flag.checkered",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "271a58b5-3fe8-4f61-a223-2e2e73d19d64",
+            "prompt": "What's the key difference between an agent's 'working memory' and its 'long-term memory'?",
+            "options": [
+              "There is no difference — they're the same context window",
+              "Working memory is the current context window (ephemeral); long-term memory is a separate persistent store the agent explicitly reads and writes",
+              "Long-term memory is always stored in the model's weights",
+              "Working memory can only hold images, long-term memory only text"
+            ],
+            "correctIndex": 1,
+            "explanation": "The context window is inherently temporary and expensive per token; long-term memory lives in a separate store (vector DB, key-value store, etc.) that persists across sessions and is retrieved deliberately."
+          },
+          {
+            "id": "058a3df8-2bb2-40c4-8bbd-81ac931a9cbe",
+            "prompt": "Why do production agents typically summarize before writing to long-term memory, instead of storing raw transcripts?",
+            "options": [
+              "Summarization is required by law",
+              "Raw transcripts are too fast to retrieve",
+              "Raw transcripts make retrieval noisy and expensive; compressed facts are cheaper and more precise to retrieve later",
+              "Summaries use less space on the GPU"
+            ],
+            "correctIndex": 2,
+            "explanation": "A 20-turn raw transcript is expensive to search and dilutes the signal with small talk and retries. A 2-3 sentence summary of the durable facts is cheaper to store, retrieve, and reason over."
+          },
+          {
+            "id": "79118c98-a179-4695-9ce9-428aada01b25",
+            "prompt": "An agent should probably skip long-term memory entirely when...",
+            "options": [
+              "The task is a one-off, stateless Q&A with no need for continuity across sessions",
+              "The user has interacted with the agent more than once",
+              "The context window is larger than 100k tokens",
+              "The agent uses more than one tool"
+            ],
+            "correctIndex": 0,
+            "explanation": "Memory adds real cost and staleness risk. For single-session, stateless interactions, there's nothing worth persisting, so skipping long-term memory avoids that cost for no benefit."
+          }
+        ]
+      },
+      "references": [],
+      "id": "dd712e42-7cdd-4dc8-8b34-c8109bd2db03",
+      "publishedDate": "2026-12-12T18:39:56Z"
+    },
+    {
+      "title": "Thinking Collapse: When Self-Distilled Reasoners Get Lazy",
+      "subtitle": "A new study shows reasoning models can shrink their own chain-of-thought until accuracy falls off a cliff.",
+      "category": "AI Concepts",
+      "difficulty": "Intermediate",
+      "postKind": "paper",
+      "tags": [
+        "reasoning-models",
+        "self-distillation",
+        "llm-training",
+        "reinforcement-learning",
+        "model-behavior"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "brain.head.profile",
+      "summary": "A December 10, 2026 paper studies on-policy self-distillation (OPSD), where a reasoning model trains on rollouts from a privileged copy of itself. It finds this can trigger 'thinking collapse' — reasoning shrinks so aggressively that accuracy drops — and shows the trigger is specifically the model's own rollouts, with collapse tracking problem difficulty rather than training domain.",
+      "slides": [
+        {
+          "id": "e1e70fb0-a903-462e-80a1-7fc5a60d1f42",
+          "kind": "cover",
+          "title": "A Model Taught Itself to Think Less — and Got Worse",
+          "body": "A December 10, 2026 paper studies on-policy self-distillation (OPSD), where a reasoning model trains on rollouts from a privileged copy of itself that already knows the answer. On some tasks, this makes the model's reasoning collapse.",
+          "bullets": [
+            "arXiv:2612.17319, submitted December 10, 2026",
+            "Authors: Tommaso Green, Ava Batchkala, Henry Conklin, Seraphina Goldfarb-Tarrant",
+            "Tested on two 8B-scale reasoning model families, plus a Gemma 4 E4B check"
+          ],
+          "symbol": "brain.head.profile",
+          "table": null
+        },
+        {
+          "id": "1f46b1f9-e40b-437b-a243-467c2fa0c3d5",
+          "kind": "problem",
+          "title": "What On-Policy Self-Distillation Actually Does",
+          "body": "In OPSD, a model is shown a version of itself that was given the ground-truth answer as 'privileged context' before generating its reasoning trace. The student then distills on those easier, shorter rollouts.",
+          "bullets": [
+            "Goal: let the model reach the same answer with less wasted reasoning — faster inference, ideally the same accuracy.",
+            "The privileged 'teacher' rollout is shorter because it already knows where it's going.",
+            "On some tasks this works well. On others, the student's reasoning shrinks so aggressively that accuracy drops sharply — the paper calls this 'thinking collapse.'"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "a0918deb-2f24-4c05-b606-fccf0a73d1c3",
+          "kind": "solution",
+          "title": "Why: 'Automatisation' Borrowed From Cognitive Science",
+          "body": "The authors frame reasoning-model training as analogous to the automatisation of skills in human cognition — practiced tasks move from effortful, deliberate thought to fast, automatic response.",
+          "bullets": [
+            "Rollouts — especially the model's OWN rollouts — are the strongest trigger for over-automatisation.",
+            "Over-automatisation means the model prunes reasoning steps that were actually load-bearing for harder instances of a task, not just redundant ones.",
+            "Privileged context without an actual rollout produces 'appropriate' automatisation instead: reasoning gets shorter, but the model still spends more compute on harder problems — it doesn't collapse."
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null
+        },
+        {
+          "id": "a8a596e6-dee3-44c5-8473-7a6a6497720c",
+          "kind": "comparison",
+          "title": "Collapse Tracks Difficulty, Not Training Domain",
+          "body": "The key diagnostic: thinking collapse scales with how hard the test problem is, and it transfers to domains the model wasn't even distilled on.",
+          "bullets": [
+            "A smaller model (Gemma 4 E4B) that already reasons less by default shows less collapse — consistent with having less reasoning length to lose.",
+            "The authors measure usable (V-) information, not just output length, to tell real collapse apart from benign shortening."
+          ],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Signal",
+              "Appropriate shortening",
+              "Thinking collapse"
+            ],
+            "rows": [
+              [
+                "Trigger",
+                "Privileged context without a rollout",
+                "The model's own on-policy rollout"
+              ],
+              [
+                "Compute vs. difficulty",
+                "Still scales up with harder problems",
+                "Flattens — hard and easy problems get equally short reasoning"
+              ],
+              [
+                "Transfers out-of-domain?",
+                "N/A — stable within domain",
+                "Yes — the same collapse pattern appears on unrelated tasks"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "727bc489-6f8f-4cc2-939f-6b666fffe78b",
+          "kind": "example",
+          "title": "Example: A Math Model That Learns to Skip the Hard Part",
+          "body": "Take a reasoning model being self-distilled on grade-school word problems.",
+          "bullets": [
+            "Before OPSD: 'set up an equation, check units, verify the answer makes sense' — reliably correct, but verbose.",
+            "After OPSD on mostly-easy problems: learns the shortcut 'read the numbers, multiply' because that's what worked on the easy privileged rollouts.",
+            "Tested on harder multi-step problems: still answers in a couple of lines instead of several — and accuracy drops sharply, because the skipped steps were exactly the ones that mattered."
+          ],
+          "symbol": "function",
+          "table": null
+        },
+        {
+          "id": "a86d92e8-e490-4fdc-b6bb-5aea74fbd683",
+          "kind": "concept",
+          "title": "The Practical Trap for Teams Using OPSD",
+          "body": "OPSD is popular precisely because it cuts inference cost by shortening reasoning. This paper is a warning about when that's dangerous.",
+          "bullets": [
+            "Don't just measure average accuracy after OPSD — check accuracy broken down by difficulty; collapse can hide behind a flat average.",
+            "If your distillation data skews easy, the model may learn to be confidently short everywhere, including where it shouldn't be.",
+            "Appropriate automatisation and collapse can look identical in output length alone — telling them apart requires checking whether compute allocation still scales with difficulty, not just counting tokens."
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null
+        },
+        {
+          "id": "dd7d3028-1a2f-4083-a0f9-57ed5b8480a2",
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "On-policy self-distillation can silently teach a reasoning model to think less everywhere, not just where it's safe to.",
+            "The trigger is specifically the model's OWN rollouts as training signal — not privileged context in general.",
+            "Diagnose collapse by checking whether compute still scales with problem difficulty after distillation — flat allocation is the warning sign.",
+            "This is a training-time finding; it doesn't mean OPSD is bad, it means it needs difficulty-aware monitoring."
+          ],
+          "symbol": "flag.checkered",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "57f27838-4130-4acc-a3d1-f6deba823f96",
+            "prompt": "What is \"on-policy self-distillation\" (OPSD) in this paper's setup?",
+            "options": [
+              "Training a model on human-labeled demonstrations",
+              "A model distilling from a privileged copy of itself that was given the ground-truth answer before reasoning",
+              "Training two separate models and averaging their weights",
+              "Fine-tuning on an external, larger teacher model"
+            ],
+            "correctIndex": 1,
+            "explanation": "OPSD has a model learn from rollouts generated by a copy of itself that already had privileged access to the answer — the 'teacher' is the same model with an advantage, not a separate or larger model."
+          },
+          {
+            "id": "bc7182e7-219a-45a4-8100-6772144f4094",
+            "prompt": "According to the paper, what specifically triggers 'thinking collapse' rather than safe, appropriate shortening?",
+            "options": [
+              "Using a larger learning rate",
+              "Training on multiple languages at once",
+              "The model distilling from its OWN rollouts, as opposed to other kinds of privileged context",
+              "Running training for too many epochs"
+            ],
+            "correctIndex": 2,
+            "explanation": "The paper finds that privileged context without an actual on-policy rollout produces safe shortening, while distilling on the model's own rollouts is the strongest driver of over-automatisation and collapse."
+          },
+          {
+            "id": "139aed25-ee3d-4d42-a490-fc6a6bffbc2f",
+            "prompt": "What's the key diagnostic that separates 'appropriate automatisation' from 'thinking collapse'?",
+            "options": [
+              "Whether the model's total output length decreases at all",
+              "Whether compute allocation still scales up with problem difficulty, or flattens out",
+              "Whether the model is larger than 70B parameters",
+              "Whether the training data includes code"
+            ],
+            "correctIndex": 1,
+            "explanation": "Both cases produce shorter reasoning on average. The difference is that safe shortening still spends more compute on harder problems, while collapse flattens reasoning length regardless of difficulty."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "dd5e03eb-9a77-46af-babd-3415062d8cd3",
+          "title": "On-Policy Self Distillation As Automatisation: When and Why Thinking Collapses in Reasoning Models",
+          "url": "https://arxiv.org/abs/2612.17319"
+        }
+      ],
+      "id": "e782bd40-73c8-48f7-9c89-d32741a738bf",
+      "publishedDate": "2026-12-12T18:39:56Z"
+    },
+    {
+      "title": "RLVB: Rewarding Agents for Waiting Until They're Sure",
+      "subtitle": "A new RL method teaches agents to keep gathering evidence instead of guessing early.",
+      "category": "AI Innovations",
+      "difficulty": "Advanced",
+      "postKind": "paper",
+      "tags": [
+        "reinforcement-learning",
+        "ai-agents",
+        "rlvb",
+        "reasoning",
+        "benchmarks"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "checkmark.seal.fill",
+      "summary": "A November 2026 paper from Soujanya Poria's lab shows RL-trained agents routinely answer before their own tracked belief has settled on one option. Its fix, RLVB, rewards agents against the simulator's exact posterior during training — no judge or critic needed — and improves base policies by 17.1% on average across nine settings.",
+      "slides": [
+        {
+          "id": "792fc233-164b-4b76-80c1-2a7373b6d48d",
+          "kind": "cover",
+          "title": "An Agent That Guesses Before It's Sure Still Gets Rewarded",
+          "body": "A late-2026 paper from Soujanya Poria's lab (SUTD) shows RL-trained agents commit to an answer long before their own evidence narrows it down — and proposes a fix: Reinforcement Learning with Verifiable Beliefs (RLVB).",
+          "bullets": [
+            "arXiv:2611.32884, \"Lazy Agents Answer Against Their Own Beliefs\"",
+            "Code released at github.com/declare-lab/RLVB",
+            "Introduces a new visual-puzzle benchmark, Pro-Worlds"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null
+        },
+        {
+          "id": "ff576792-0f01-4d35-80a5-19a9582635f5",
+          "kind": "problem",
+          "title": "Outcome Rewards Can't Teach Timing",
+          "body": "Standard RL on agentic tasks only rewards the final answer. A lucky early guess scores identically to a well-supported one — so the agent never learns WHEN to stop gathering evidence.",
+          "bullets": [
+            "Agents routinely answer while their own trackable belief still spans multiple candidates — the paper calls this 'laziness.'",
+            "On the three evaluation suites tested, base models answered with sufficient evidence in only 8%, 0.4%, and 36% of episodes.",
+            "Adding a critic or LLM judge to fix this is noisy and expensive to get right at scale."
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "40986fe2-6d67-455e-986f-0803ee8a57db",
+          "kind": "solution",
+          "title": "RLVB: Reward the Agent Against Its Own Exact Posterior",
+          "body": "During training only, the simulator can compute the exact posterior probability of each candidate answer given everything the agent has observed so far. RLVB uses that posterior as a free, perfect judge.",
+          "bullets": [
+            "Reward continued investigation while the posterior still assigns real probability to multiple answers.",
+            "Reward committing once the posterior has effectively collapsed onto one answer.",
+            "No judge model, critic network, or human-labeled reward required — the posterior is computed exactly, not learned.",
+            "At test time there's no posterior available, but the agent has internalized the policy and acts on its own belief."
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null
+        },
+        {
+          "id": "dee9b64d-2467-4942-a7e2-460f56738436",
+          "kind": "comparison",
+          "title": "The Numbers: Before and After RLVB",
+          "body": "Share of episodes where the agent answered only once the evidence was actually sufficient, across three held-out evaluation suites.",
+          "bullets": [
+            "Across all nine training/model combinations tested, RLVB beats the base policy by 17.1% on average.",
+            "The paper also introduces Pro-Worlds, a new visual-puzzle benchmark, to stress-test this behavior further.",
+            "No judge, critic, or reward model is used — only the ground-truth posterior, which is available during training only."
+          ],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Held-out suite",
+              "Base model",
+              "+ RLVB"
+            ],
+            "rows": [
+              [
+                "Suite 1",
+                "8%",
+                "51%"
+              ],
+              [
+                "Suite 2",
+                "0.4%",
+                "12%"
+              ],
+              [
+                "Suite 3",
+                "36%",
+                "74%"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "03da98c3-b7ef-48f6-a279-0084b1bb650c",
+          "kind": "example",
+          "title": "Example: A Hidden-Object Guessing Game",
+          "body": "Picture an agent that can ask yes/no questions about a hidden object, or guess it outright.",
+          "bullets": [
+            "Base model: asks 2 questions, feels confident, guesses — and is wrong a large fraction of the time because several objects still fit the clues.",
+            "RLVB-trained agent: keeps asking until its internal belief is concentrated on one object, often taking a few extra questions.",
+            "Those extra questions aren't wasted — they're exactly the ones that collapse the posterior from 'maybe four objects' to 'definitely this one.'"
+          ],
+          "symbol": "magnifyingglass.circle.fill",
+          "table": null
+        },
+        {
+          "id": "5f481947-677e-4e17-85c8-f69f31547139",
+          "kind": "concept",
+          "title": "Where RLVB Doesn't Help (and Why)",
+          "body": "RLVB needs a simulator that can compute an exact posterior — most real-world agent tasks don't offer one.",
+          "bullets": [
+            "Requires a simulatable environment with a known ground-truth hidden state (games, structured search, synthetic puzzles) — not open-ended web browsing or customer support.",
+            "If a task has no well-defined 'sufficient evidence' threshold, there's no posterior to reward against.",
+            "It's a training-time-only signal: if the deployment environment drifts from the simulator's assumptions, the learned stopping policy can miscalibrate."
+          ],
+          "symbol": "exclamationmark.triangle",
+          "table": null
+        },
+        {
+          "id": "535f97ee-bc7b-4adf-87ab-529265062923",
+          "kind": "takeaways",
+          "title": "Takeaways",
+          "body": null,
+          "bullets": [
+            "Outcome-only RL rewards WHAT an agent answers, not WHEN — that gap is exactly what lets under-evidenced guessing survive training.",
+            "A simulator's exact posterior is a free, perfect judge for teaching timing — no critic or reward model needed.",
+            "17.1% average improvement across nine settings, at zero extra labeling cost, is the headline result.",
+            "The technique's reach is currently limited to simulatable, verifiable environments — real-world generalization is still open."
+          ],
+          "symbol": "flag.checkered",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "3c1d86d4-accb-45b8-8918-3f9e4cf2a268",
+            "prompt": "What signal does RLVB use as its reward, instead of a learned critic or judge model?",
+            "options": [
+              "A human-labeled reward",
+              "The simulator's exact posterior over the hidden answer",
+              "A separate LLM acting as a judge",
+              "The length of the agent's reasoning trace"
+            ],
+            "correctIndex": 1,
+            "explanation": "Because the simulator knows the ground truth, it can compute the exact probability of each candidate answer after every step — a perfect, free reward signal that needs no judge or critic."
+          },
+          {
+            "id": "e131fb3c-1fe8-4e7d-ba9e-f9dc9de8dbf3",
+            "prompt": "Why can't a simple outcome-only reward (correct/incorrect at the end) teach an agent WHEN to stop gathering evidence?",
+            "options": [
+              "It's too slow to compute",
+              "A lucky early guess scores identically to a well-supported one, so timing is invisible to the reward",
+              "Outcome rewards are always negative",
+              "It requires too much memory"
+            ],
+            "correctIndex": 1,
+            "explanation": "Outcome rewards only look at the final answer's correctness — a model that guesses right by luck after one step gets the same reward as one that waited for solid evidence, so the reward never distinguishes good timing from lucky timing."
+          },
+          {
+            "id": "29f64fb5-f60d-49c4-b34c-45397d1df7c6",
+            "prompt": "What's the main limitation on where RLVB can be applied today?",
+            "options": [
+              "It only works on text, not vision tasks",
+              "It requires a simulator that can compute an exact posterior over the hidden ground truth",
+              "It only works with models larger than 70B parameters",
+              "It cannot be combined with PPO"
+            ],
+            "correctIndex": 1,
+            "explanation": "RLVB's reward comes from the simulator's exact posterior, which only exists in environments with a known, computable ground-truth state — most open-ended real-world tasks don't offer this, limiting RLVB today to games, search puzzles, and similar simulatable settings."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "dd6c3951-fc5d-4d97-8e0f-5311caf0b19b",
+          "title": "Lazy Agents Answer Against Their Own Beliefs: Reinforcement Learning with Verifiable Beliefs Teaches Them to Act on What They Believe",
+          "url": "https://arxiv.org/abs/2611.32884"
+        }
+      ],
+      "id": "d8623ef7-61b8-4845-87ad-b832069b7d18",
+      "publishedDate": "2026-12-12T18:39:56Z"
+    },
+    {
       "title": "FlashAttention: The Same Math, Minus the Memory Wall",
       "subtitle": "A GPU-memory trick that made long-context transformers practical",
       "category": "LLMs",
@@ -10641,535 +11201,6 @@
         }
       ],
       "publishedDate": "2026-12-06T00:48:25Z"
-    },
-    {
-      "id": "bcc7bc5c-2660-4b2c-8684-f3a37d762ce6",
-      "title": "Multi-Agent Orchestration: Supervisor vs. Swarm",
-      "subtitle": "Three ways to coordinate many LLM agents on one task — and why most tasks don't need any of them.",
-      "category": "AI Agents",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "multi-agent",
-        "orchestration",
-        "agent-design",
-        "context-window",
-        "system-design"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "person.3.fill",
-      "summary": "When one agent's context window can't hold a whole task, teams split work across multiple agents. The three common shapes — supervisor/worker, sequential handoff, and blackboard — trade coordination cost and debuggability for parallelism, and picking the wrong one multiplies cost without adding speed.",
-      "slides": [
-        {
-          "kind": "cover",
-          "title": "When One Agent Isn't Enough",
-          "body": "Claude Code's subagents, LangGraph's multi-agent graphs, CrewAI's crews — nearly every serious agent framework now ships a way to run several agents on one task. The hard part isn't spinning them up; it's deciding how they talk to each other.",
-          "bullets": [],
-          "symbol": "person.3.fill"
-        },
-        {
-          "kind": "problem",
-          "title": "A Single Agent Drowns in Its Own Context",
-          "body": "Long-horizon tasks accumulate tool outputs, intermediate reasoning, and dead ends inside one context window. Past a point, the signal that actually matters gets diluted by everything the agent has already tried.",
-          "bullets": [
-            "A research-plus-coding-plus-review task crammed into one loop gets slower, more expensive, and less focused the longer it runs",
-            "Every stale tool result still sits in context, competing for attention with the thing that actually matters right now",
-            "Splitting the task lets each piece run with a short, clean context instead of one that only grows"
-          ],
-          "symbol": "exclamationmark.triangle.fill"
-        },
-        {
-          "kind": "solution",
-          "title": "The Default Pattern: Orchestrator + Workers",
-          "body": "A lead agent decomposes the task into subtasks and dispatches each to a worker agent with its own narrow, disposable context. Workers report back a condensed result; the orchestrator never sees the workers' intermediate scratch work, only their conclusions.",
-          "bullets": [
-            "Each worker starts clean — no inherited clutter from sibling subtasks",
-            "Workers can run in parallel, since they don't depend on each other's intermediate state",
-            "The orchestrator's own context stays small because it holds summaries, not full worker transcripts"
-          ],
-          "symbol": "point.3.connected.trianglepath.dotted"
-        },
-        {
-          "kind": "architecture",
-          "title": "Three Shapes of Coordination",
-          "body": "Supervisor/worker isn't the only option — the right shape depends on whether subtasks are independent, ordered, or loosely coupled.",
-          "bullets": [
-            "Supervisor/worker (hub-and-spoke): one orchestrator fans work out to N workers and fans the results back in",
-            "Sequential handoff (pipeline): each agent owns one stage and passes a condensed artifact to the next, like draft → review → publish",
-            "Blackboard (shared scratchpad): agents read and write a common state store asynchronously instead of messaging each other directly"
-          ],
-          "symbol": "square.grid.3x3.topleft.filled"
-        },
-        {
-          "kind": "comparison",
-          "title": "Picking a Shape",
-          "body": "Each pattern makes a different tradeoff between how much it costs to coordinate and how easy the result is to debug afterward.",
-          "bullets": [],
-          "table": {
-            "headers": [
-              "Pattern",
-              "Coordination cost",
-              "Debuggability",
-              "Best for"
-            ],
-            "rows": [
-              [
-                "Supervisor/worker",
-                "Medium (sync fan-out/fan-in)",
-                "High — one trace per worker",
-                "Parallel research, broad search"
-              ],
-              [
-                "Sequential handoff",
-                "Low (single path)",
-                "High — linear log",
-                "Staged pipelines: draft → review → ship"
-              ],
-              [
-                "Blackboard",
-                "High (no single owner)",
-                "Low — emergent behavior",
-                "Many loosely-coupled agents, swarms"
-              ]
-            ]
-          },
-          "symbol": "chart.bar.doc.horizontal"
-        },
-        {
-          "kind": "example",
-          "title": "Auditing a 40-File Repo",
-          "body": "Say you ask an agent to find security issues across a 40-file repo with distinct auth, API, and database layers.",
-          "bullets": [
-            "Orchestrator reads the repo map and assigns one worker per subsystem: auth, API, database",
-            "Each worker loads only its own files — no worker ever needs the other two subsystems in context",
-            "Workers return a short structured finding list; the orchestrator merges and dedupes into one report",
-            "A single agent doing this serially would need all 40 files live at once, and would risk conflating an API bug with an unrelated DB issue just because both sat in the same context window"
-          ],
-          "symbol": "terminal.fill"
-        },
-        {
-          "kind": "concept",
-          "title": "More Agents Isn't Automatically Better",
-          "body": "Orchestration trades money and complexity for parallelism and context isolation — and that trade isn't always worth making.",
-          "bullets": [
-            "Cost multiplies: N workers means N separate model calls and N context windows for one user task",
-            "Workers can't ask each other questions mid-task — they only report back, so the orchestrator has to anticipate upfront what context each one needs",
-            "Debugging a blackboard-style swarm means reconstructing who wrote what, when, after the fact — there's no single linear trace",
-            "Rule of thumb: reach for multi-agent only when subtasks are genuinely independent and parallelizable; a single agent with good tool use beats orchestration overhead for anything small or strictly sequential"
-          ],
-          "symbol": "exclamationmark.bubble.fill"
-        },
-        {
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": "Multi-agent orchestration solves a context problem, not a capability problem — it doesn't make any single agent smarter, it just lets several of them work without stepping on each other.",
-          "bullets": [
-            "Supervisor/worker for parallel fan-out over independent subtasks",
-            "Sequential handoff for ordered, staged pipelines",
-            "Blackboard only for genuinely loosely-coupled, many-agent swarms — accept the debugging cost going in",
-            "Default to one agent until context overflow or true task independence actually forces a split"
-          ],
-          "symbol": "checkmark.seal.fill"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "prompt": "Why does an orchestrator give each worker its own narrow context instead of one shared context for everyone?",
-            "options": [
-              "To save on model licensing fees",
-              "To isolate irrelevant information so each worker's window doesn't fill up with other workers' clutter",
-              "Because workers can't read JSON",
-              "To make the orchestrator's job harder on purpose"
-            ],
-            "correctIndex": 1,
-            "explanation": "A shared context would mean every worker drags along every other worker's tool calls and dead ends, diluting the signal each one actually needs — the opposite of why you split the task in the first place."
-          },
-          {
-            "prompt": "Which coordination pattern fits a draft → review → publish workflow best?",
-            "options": [
-              "Blackboard",
-              "Sequential handoff",
-              "Supervisor/worker",
-              "None — this always needs a single agent"
-            ],
-            "correctIndex": 1,
-            "explanation": "The stages are strictly ordered and each one only needs the previous stage's condensed output, which is exactly what a pipeline-style sequential handoff is built for."
-          },
-          {
-            "prompt": "What's the main hidden cost of adding more worker agents to a task?",
-            "options": [
-              "Workers get smarter with each addition",
-              "Cost and context usage multiply — each worker is a full additional model call, even if the task didn't need more parallelism",
-              "There is no hidden cost; more agents is always strictly better",
-              "Workers automatically share a context window for free"
-            ],
-            "correctIndex": 1,
-            "explanation": "Every worker added is another complete model invocation and context window. If the subtasks weren't actually independent, you've paid for parallelism you didn't need."
-          }
-        ]
-      },
-      "references": [],
-      "publishedDate": "2026-12-06T00:48:25Z"
-    },
-    {
-      "title": "Anthropic and OpenAI Find Real Cryptography Flaws",
-      "subtitle": "Two rival AI labs found weaknesses in internet cryptography while testing unreleased models — and sped up the industry's post-quantum timeline.",
-      "category": "AI News",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "cryptography",
-        "post-quantum",
-        "ai-safety",
-        "security",
-        "disclosure"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "lock.trianglebadge.exclamationmark.fill",
-      "summary": "On Dec 5, 2026, Anthropic and OpenAI jointly disclosed that researchers testing unreleased, more capable internal models found weaknesses in cryptography that protects the internet. The flaws are longstanding math issues, not an immediate public threat, and don't touch NIST's post-quantum standards — but the finding pushed both companies to move their own post-quantum migration from 'several years out' to the first half of 2027.",
-      "slides": [
-        {
-          "id": "671233ff-a7a0-4f14-9cf0-ad535b5ba5cb",
-          "kind": "cover",
-          "title": "Two Labs, One Joint Warning",
-          "body": null,
-          "bullets": [
-            "Dec 5, 2026: Anthropic and OpenAI jointly disclosed finding weaknesses in cryptography that protects the internet",
-            "Found while testing unreleased, more capable internal models — not from a published paper",
-            "Explicitly separate from Anthropic's Nov 30 lattice-cryptography research papers"
-          ],
-          "symbol": "lock.trianglebadge.exclamationmark.fill",
-          "table": null
-        },
-        {
-          "id": "63e773ae-d591-4f4a-91df-46f3a6735c06",
-          "kind": "problem",
-          "title": "The Flaws Were Always There — AI Just Found Them First",
-          "body": "The companies say the weaknesses sit in the underlying mathematics of some widely used cryptography and have existed all along. They call them 'not an immediate threat to the public' — but the discovery route is new: frontier models probing cryptographic math during routine pre-release testing.",
-          "bullets": [
-            "Confirmed unrelated to NIST's post-quantum standards (ML-KEM/ML-DSA) — different math entirely",
-            "No technical details, exact flaw, or discovery timeline were published",
-            "The US government was notified promptly, before any public statement"
-          ],
-          "symbol": "magnifyingglass.circle.fill",
-          "table": null
-        },
-        {
-          "id": "b3ef9d72-4596-4e7f-b51e-3aebc7d7ca2d",
-          "kind": "solution",
-          "title": "Why They Tested For This At All",
-          "body": "Both labs say they now test each frontier model's cryptographic reasoning ability before release, on the theory that if their own models can find a weakness, finding it early gives defenders time to react before a less careful actor stumbles onto the same thing.",
-          "bullets": [
-            "Access to the findings was restricted inside both companies",
-            "Security around the most capable models was tightened further",
-            "Commercial and internal model safeguards were increased so the models can't be used to help develop new attacks on cryptography"
-          ],
-          "symbol": "shield.lefthalf.filled",
-          "table": null
-        },
-        {
-          "id": "36633b39-083a-4658-a028-a10c4f4c45ed",
-          "kind": "comparison",
-          "title": "The Migration Clock Just Moved Up",
-          "body": "The one concrete number in the statement: how much sooner the companies are now moving their own systems to post-quantum cryptography.",
-          "bullets": [],
-          "symbol": null,
-          "table": {
-            "headers": [
-              "Plan",
-              "Original timeline",
-              "New timeline"
-            ],
-            "rows": [
-              [
-                "Full internal PQC migration",
-                "Several years out",
-                "First half of 2027"
-              ],
-              [
-                "Most critical systems",
-                "Same multi-year schedule",
-                "Finished earlier than the rest"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "1a995183-961e-4944-b669-0a8819f444fb",
-          "kind": "example",
-          "title": "What Coordinated Disclosure Looked Like Here",
-          "body": "Picture the sequence: a model under pre-release testing surfaces a weakness in deployed crypto math. Instead of a paper or a blog post, the labs go straight to the US government, agree on what (and when) to disclose, and only then — days later, alongside NSA/CISA guidance — publish a statement with no technical specifics at all.",
-          "bullets": [
-            "Dec 2: US government guidance on accelerating PQC migration, referencing the discoveries",
-            "Dec 5: Anthropic + OpenAI joint statement confirms their role, three days later",
-            "The gap between discovery and any public mention is deliberately not disclosed"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "f78dc715-3ade-4fed-b304-a9a21e5ba918",
-          "kind": "problem",
-          "title": "The Tension: Early Warning vs. Giving Attackers a Map",
-          "body": "Publishing zero technical detail avoids handing attackers a blueprint, but it also means outside researchers can't independently verify the claim. The companies lean on a specific argument from cryptographer Shafi Goldwasser: slowing down legitimate disclosure doesn't stop other labs — including ones outside the US — from finding the same thing.",
-          "bullets": [
-            "No independent replication is possible without the withheld details",
-            "Trust here rests on the labs' own safety process, not public peer review",
-            "Both companies frame this as a preview of AI-as-red-team becoming routine, not a one-off"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "4a9a9521-5d94-4666-9be5-4f72a59852c9",
-          "kind": "takeaways",
-          "title": "What to Remember",
-          "body": null,
-          "bullets": [
-            "AI models are now capable enough to find real weaknesses in deployed cryptography during routine safety testing",
-            "This specific finding is unrelated to lattice cryptography and doesn't touch NIST's PQC standards",
-            "Concrete outcome: Anthropic and OpenAI's own PQC migration moved from 'several years out' to H1 2027",
-            "No technical details were published — the story is about process and disclosure, not a specific exploit"
-          ],
-          "symbol": "checkmark.circle.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "834e815d-0f7f-40e5-95ee-4fb832eb8a9f",
-            "prompt": "What did Anthropic and OpenAI say about the cryptographic weaknesses they found?",
-            "options": [
-              "They affect NIST's post-quantum standards directly",
-              "They lie in longstanding math and existed all along, but aren't an immediate threat to the public",
-              "They were discovered in a published arXiv paper",
-              "They only affect quantum computers, not today's internet"
-            ],
-            "correctIndex": 1,
-            "explanation": "The joint statement says the weaknesses are in the underlying mathematics of some cryptography and have existed all along — serious enough to report to the government, but not an immediate threat to the public today."
-          },
-          {
-            "id": "6a9d9d3c-bd24-4406-9c36-f254f4dce06c",
-            "prompt": "How did Anthropic and OpenAI change their own cryptography migration plans after this discovery?",
-            "options": [
-              "They scrapped post-quantum migration entirely",
-              "They moved their internal PQC migration from several years out to the first half of 2027",
-              "They delayed migration until 2030",
-              "They switched exclusively to classical (non-quantum-safe) cryptography"
-            ],
-            "correctIndex": 1,
-            "explanation": "The only concrete date in the statement: both companies accelerated their own PQC migration to H1 2027, with critical systems finishing even sooner."
-          },
-          {
-            "id": "32ee337d-d93d-4f0e-8bbb-2e391cf1bee7",
-            "prompt": "Why did the companies publish no technical details about the flaws?",
-            "options": [
-              "The flaws turned out to be fake",
-              "Legal restrictions required silence",
-              "They argue withholding specifics avoids handing attackers a map, even though it means no outside verification",
-              "Because the flaws are already public knowledge"
-            ],
-            "correctIndex": 2,
-            "explanation": "Restricting detail trades public verifiability for reduced risk of attackers reverse-engineering the weakness — a deliberate tradeoff, not an oversight."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "350587b1-395b-4e8f-90bf-889821e9c3ee",
-          "title": "Joint statement from Anthropic and OpenAI on recent advances in cryptography",
-          "url": "https://www.anthropic.com/news/joint-statement-cryptography"
-        },
-        {
-          "id": "d484c57c-9069-4202-b50c-c590b10a8715",
-          "title": "Joint statement on transition to post-quantum cryptography",
-          "url": "https://www.anthropic.com/news/joint-statement-post-quantum-cryptography"
-        }
-      ],
-      "id": "1f4a8d4d-0631-4e19-8ccd-5962318bf584",
-      "publishedDate": "2026-12-05T18:47:36Z"
-    },
-    {
-      "title": "Test-Time Compute: Making Models Think Longer, Not Bigger",
-      "subtitle": "Instead of training a bigger model, spend more compute at inference — and let it reason its way to a better answer.",
-      "category": "LLMs",
-      "difficulty": "Advanced",
-      "postKind": "concept",
-      "tags": [
-        "test-time-compute",
-        "inference",
-        "reasoning",
-        "scaling-laws",
-        "llms"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "gauge.high",
-      "summary": "Test-time compute is a second scaling axis for LLMs: instead of growing parameters or training data, you spend more compute per question at inference — longer reasoning traces, multiple sampled answers, or search over intermediate steps. It powers today's reasoning models, but it has real limits: sub-linear returns, no fix for missing knowledge, and a ceiling set by whatever verifier scores the candidates.",
-      "slides": [
-        {
-          "id": "af986c9f-d717-410e-ac5c-b9088c9cabfd",
-          "kind": "cover",
-          "title": "Two Ways to Make a Model Smarter",
-          "body": null,
-          "bullets": [
-            "Train-time scaling: more parameters, more data, more pretraining compute",
-            "Test-time scaling: same model, but spend more compute per question at inference",
-            "Reasoning models made this second lever mainstream"
-          ],
-          "symbol": "arrow.left.arrow.right.circle.fill",
-          "table": null
-        },
-        {
-          "id": "3c2f383e-30d8-49bd-86a0-5fb4c2d8ae96",
-          "kind": "problem",
-          "title": "Pretraining Compute Hit Diminishing Returns",
-          "body": "Scaling laws show loss keeps falling as you add parameters and data — but each extra unit of pretraining compute buys a smaller improvement, and frontier training runs already cost enormous amounts of compute and data that's getting harder to source. Something else was needed to keep capability climbing.",
-          "bullets": [
-            "Pretraining gains follow a power law: 10x more compute does not mean 10x better outputs",
-            "High-quality training data is finite; compute budgets for a single run have practical ceilings",
-            "Meanwhile most of a model's inference-time compute budget went completely unused on hard questions"
-          ],
-          "symbol": "chart.line.downtrend.xyaxis",
-          "table": null
-        },
-        {
-          "id": "2e6c799e-276e-462b-b5d8-6efbdd7454d5",
-          "kind": "solution",
-          "title": "Spend Tokens at Inference Instead of Parameters at Training",
-          "body": "Test-time compute covers several concrete techniques for using extra inference compute on a single query: extended chain-of-thought (the model writes a longer internal reasoning trace before answering), self-consistency (sample N independent reasoning paths and take a majority vote), and best-of-N with a verifier (generate N candidates, score each with a separate reward/verifier model, keep the best).",
-          "bullets": [
-            "Chain-of-thought: more reasoning tokens before the final answer, same weights",
-            "Self-consistency: sample N times, let the most common answer win",
-            "Best-of-N + verifier: a second model scores candidates instead of majority vote",
-            "Search (tree-style): branch and prune intermediate reasoning steps, not just final answers"
-          ],
-          "symbol": "point.3.connected.trianglepath.dotted",
-          "table": null
-        },
-        {
-          "id": "03075c94-e03a-4d0d-9c7d-2f8ff45eff1f",
-          "kind": "comparison",
-          "title": "Each Technique Trades Latency and Cost for Accuracy",
-          "body": null,
-          "bullets": [],
-          "symbol": null,
-          "table": {
-            "headers": [
-              "Technique",
-              "Extra cost",
-              "Where it helps most"
-            ],
-            "rows": [
-              [
-                "Longer chain-of-thought",
-                "Roughly linear in reasoning tokens generated",
-                "Multi-step problems with a clear logical chain"
-              ],
-              [
-                "Self-consistency (N samples)",
-                "Roughly Nx inference cost",
-                "Tasks with a checkable final answer (math, code)"
-              ],
-              [
-                "Best-of-N + verifier",
-                "Nx cost plus a verifier pass",
-                "When you have a decent verifier model"
-              ],
-              [
-                "Tree search over steps",
-                "Highest — many partial paths explored",
-                "Problems where early steps can be judged before the end"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "cee43573-ceaa-47d4-b67f-8fbde7daa460",
-          "kind": "example",
-          "title": "A Hard Arithmetic Word Problem, Three Ways",
-          "body": "Ask a model a multi-step word problem it tends to flub in one shot. Single-shot: it skips a step and gets the wrong total. With chain-of-thought: it writes out each step and self-corrects a sign error mid-way. With self-consistency (8 samples, majority vote): even if 2 of 8 samples make a different mistake, the other 6 agree on the right total and win the vote.",
-          "bullets": [
-            "One-shot answer: wrong, skipped a step",
-            "Chain-of-thought: catches its own arithmetic slip before finalizing",
-            "8-sample majority vote: correct answer wins even if some samples err differently"
-          ],
-          "symbol": "number",
-          "table": null
-        },
-        {
-          "id": "3a81f477-7f9d-454d-9e12-0e776b6cc20c",
-          "kind": "problem",
-          "title": "More Compute Isn't a Free Lunch",
-          "body": "Test-time compute has real limits. Gains from extra samples or longer reasoning traces flatten out — doubling N rarely doubles accuracy past a certain point. It also can't substitute for knowledge the base model never learned: no amount of 'thinking longer' recovers a fact that isn't in the weights. And a weak verifier caps best-of-N's upside, since it can confidently pick a wrong candidate.",
-          "bullets": [
-            "Returns are sub-linear: diminishing accuracy gains per added sample or reasoning token",
-            "Doesn't fix missing knowledge — only helps with reasoning or search over what the model already knows",
-            "Best-of-N is only as good as the verifier scoring the candidates",
-            "Skip it for latency-sensitive or simple queries — the extra cost buys nothing there"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "2c5e094b-f48c-4309-8c08-911510b35204",
-          "kind": "takeaways",
-          "title": "What to Remember",
-          "body": null,
-          "bullets": [
-            "Test-time compute is a second scaling axis, separate from pretraining compute",
-            "Core techniques: longer chain-of-thought, self-consistency voting, best-of-N with a verifier, tree search",
-            "Costs scale with samples/tokens generated — real latency and dollar tradeoffs, not free",
-            "Best fit: checkable, multi-step problems (math, code); worst fit: simple queries or missing-knowledge gaps"
-          ],
-          "symbol": "checkmark.circle.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "953c0b46-d164-4d7b-85e8-86e437eb8eb5",
-            "prompt": "What is \"test-time compute\" scaling, as distinct from pretraining scaling?",
-            "options": [
-              "Adding more parameters to the model",
-              "Spending more inference-time compute per query (e.g., longer reasoning, multiple samples) instead of training a bigger model",
-              "Training on more data for longer",
-              "Reducing the model's size to save money"
-            ],
-            "correctIndex": 1,
-            "explanation": "Test-time compute keeps the trained model fixed and spends more compute per question at inference — through longer reasoning traces, multiple samples, or search — rather than growing the model or its training data."
-          },
-          {
-            "id": "c71edffd-9d29-42fb-a012-1af4b255b3f0",
-            "prompt": "In best-of-N sampling with a verifier, what determines the ceiling on accuracy gains?",
-            "options": [
-              "The number of GPUs available",
-              "How long the prompt is",
-              "The quality of the verifier model scoring the candidates",
-              "The programming language used"
-            ],
-            "correctIndex": 2,
-            "explanation": "Best-of-N only works if the verifier can reliably tell good candidates from bad ones. A weak verifier can confidently select a wrong answer, capping the technique's upside regardless of how many candidates you generate."
-          },
-          {
-            "id": "60dbcdf5-1894-446b-ada2-51377574370e",
-            "prompt": "Why do returns from self-consistency (majority-vote sampling) diminish as N grows?",
-            "options": [
-              "The model stops working after 10 samples",
-              "Each additional sample tends to agree with the existing majority, so the marginal benefit of one more sample shrinks",
-              "The API charges more per sample at scale",
-              "Self-consistency doesn't work for math problems"
-            ],
-            "correctIndex": 1,
-            "explanation": "Once a clear majority answer emerges from the first several samples, additional samples mostly reinforce the vote rather than changing it — so accuracy gains flatten well before you've spent 10x the compute."
-          }
-        ]
-      },
-      "references": [],
-      "id": "b9f1a810-4f98-48f7-a8fb-1f08c14b9ed7",
-      "publishedDate": "2026-12-05T18:47:36Z"
     }
   ]
 }
