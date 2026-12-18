@@ -1,6 +1,550 @@
 {
   "posts": [
     {
+      "title": "Reranking: Why RAG Needs a Second Opinion",
+      "subtitle": "Vector search finds candidates fast — a cross-encoder decides which ones actually answer the question.",
+      "category": "RAG",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "rag",
+        "reranking",
+        "cross-encoder",
+        "vector-search",
+        "retrieval"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "arrow.up.arrow.down.circle.fill",
+      "summary": "Bi-encoder vector search is fast because it precomputes embeddings, but comparing a query to a document without ever looking at them together leaves relevance on the table. Reranking adds a slower, more accurate cross-encoder pass that rescans the top candidates together with the query before anything reaches the LLM's context window.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Vector Search Is Fast Because It's Approximate",
+          "body": "A bi-encoder embeds the query and every document independently, then ranks by cosine similarity over a precomputed index (often HNSW). That's what makes it scale — and what makes its top-k noisy.",
+          "bullets": [
+            "Query and passage never interact — they're compared only as two fixed vectors",
+            "Great recall at large k, mediocre precision in the top 3-5"
+          ],
+          "symbol": "bolt.fill",
+          "id": "37533db3-f552-4261-af12-dd74afe20f20",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "Independent Encoding Throws Away Information",
+          "body": "Because the passage embedding is computed before the query even exists, a bi-encoder can never model word-for-word interactions between them — only how close two single vectors land in space.",
+          "bullets": [
+            "Lexically or topically adjacent chunks (same policy page, same product line) often outscore the one chunk with the literal answer",
+            "High recall@100 can hide poor precision@5 — the right chunk is 'in there somewhere,' just not on top"
+          ],
+          "symbol": "exclamationmark.magnifyingglass",
+          "id": "e8a1fac1-534e-4918-bc7f-cf70a97d1039",
+          "table": null
+        },
+        {
+          "kind": "solution",
+          "title": "Cross-Encoders Score the Pair Together",
+          "body": "A cross-encoder concatenates the query and one passage into a single input and runs full self-attention across every token of both, outputting one relevance score per pair.",
+          "bullets": [
+            "Every query token can attend to every passage token — no information bottleneck",
+            "The cost: there's no passage-only vector to precompute, so you must run a forward pass per candidate at query time",
+            "That cost is exactly why it's a second-stage reranker, never the primary index"
+          ],
+          "symbol": "cpu.fill",
+          "id": "cbf6cd71-a59c-4334-975c-61904c8e51e5",
+          "table": null
+        },
+        {
+          "kind": "architecture",
+          "title": "The Two-Stage Pipeline",
+          "body": "In practice, retrieval and reranking are split into cheap-and-broad, then slow-and-narrow.",
+          "bullets": [
+            "Stage 1 — bi-encoder or BM25 (or both, via hybrid search) pulls ~50-200 cheap candidates from the full corpus",
+            "Stage 2 — a cross-encoder rescans only those candidates against the query and reorders them",
+            "Only the final top 5-10 ever reach the LLM's context window"
+          ],
+          "symbol": "list.number",
+          "id": "731a8335-af69-4b90-9c04-7613e2f38d00",
+          "table": null
+        },
+        {
+          "kind": "comparison",
+          "title": "The Classic Benchmark Jump",
+          "body": "On the MS MARCO passage-ranking benchmark, adding a BERT cross-encoder reranker on top of BM25 produced one of the largest single jumps in IR history.",
+          "bullets": [],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Stage",
+              "MRR@10 (MS MARCO dev)"
+            ],
+            "rows": [
+              [
+                "BM25 only (untuned Lucene)",
+                "16.7"
+              ],
+              [
+                "+ BERT-Large cross-encoder rerank",
+                "36.5"
+              ]
+            ]
+          },
+          "id": "1c14e2b9-341b-4331-8858-791a0b676e42"
+        },
+        {
+          "kind": "example",
+          "title": "A Support Bot That Needed a Second Pass",
+          "body": "A user asks a returns chatbot: 'Can I return a product after 45 days?' The vector store's top 5 chunks: general return policy, shipping policy, warranty terms, the exact 45-day clause (ranked #4), and a FAQ snippet — all plausible neighbors in embedding space.",
+          "bullets": [
+            "A cross-encoder rescans all 5 against the literal question and pushes the 45-day clause to #1",
+            "Only the top 2 reranked chunks go to the LLM — less noise, fewer tokens, lower hallucination risk"
+          ],
+          "symbol": "bubble.left.and.text.bubble.right.fill",
+          "id": "600274be-2116-43b6-bcd0-4219c0f97013",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "When Reranking Isn't Worth It",
+          "body": "Reranking is a second model call on the critical path of every query — that cost has to earn its keep.",
+          "bullets": [
+            "Adds real latency: scoring 50-100 candidates can cost hundreds of milliseconds to a few seconds depending on model size and batching",
+            "Garbage in, garbage out — if stage 1 never retrieves the right chunk at all, reranking can't invent it",
+            "Low payoff on small, clean corpora or exact-match-heavy lookups where stage-1 ranking is already near-perfect",
+            "Cross-encoders inherit training-data biases, including a tendency to favor longer, denser passages"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "e92b3673-be9b-43db-a1af-3120ccbecf8d",
+          "table": null
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Shape of a Good Retrieval Pipeline",
+          "body": null,
+          "bullets": [
+            "Retrieve broad and cheap (bi-encoder / hybrid search), then rerank narrow and precise (cross-encoder)",
+            "Tune stage-1 k and stage-2 k separately — e.g., retrieve 100, keep 5",
+            "Reranking is a high-leverage, bolt-on upgrade to an existing pipeline, not a replacement for it",
+            "If latency is the constraint, late-interaction models (e.g., ColBERT-style) trade some accuracy for speed between the two extremes"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "id": "0eba8349-5dff-4d84-a1a3-781eca0e2dea",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What's the key architectural difference between a bi-encoder and a cross-encoder?",
+            "options": [
+              "A cross-encoder is just a smaller, faster bi-encoder",
+              "A bi-encoder encodes query and passage independently; a cross-encoder encodes them jointly with full cross-attention",
+              "A bi-encoder only works with keyword search, never embeddings",
+              "There is no architectural difference — only the training data differs"
+            ],
+            "correctIndex": 1,
+            "explanation": "Bi-encoders produce separate, precomputable vectors for query and passage and compare them with a simple similarity function. Cross-encoders feed both into one transformer so every token can attend to every other token — more accurate, but it must be computed fresh for every query-passage pair.",
+            "id": "4a6b6bcf-2e37-48b3-bef1-b671b4b15b58"
+          },
+          {
+            "prompt": "Why can't a cross-encoder serve as your primary search index over millions of documents?",
+            "options": [
+              "It's too accurate to be useful",
+              "It only supports exact keyword matches",
+              "Its score can't be precomputed per-document, so it must run a full forward pass for every candidate at query time",
+              "It requires a GPU and bi-encoders don't"
+            ],
+            "correctIndex": 2,
+            "explanation": "Because the query and passage are encoded together, there's no fixed passage vector to index ahead of time. Scoring the whole corpus at query time would be far too slow — so cross-encoders only rescan a small candidate set a bi-encoder or BM25 already narrowed down.",
+            "id": "d4f6ad4b-345e-4881-905f-8ce2ece22528"
+          },
+          {
+            "prompt": "In a typical two-stage pipeline (bi-encoder retrieves 100, cross-encoder reranks), what happens to those 100 candidates?",
+            "options": [
+              "All 100 are sent to the LLM for maximum context",
+              "The cross-encoder rescans and reorders them, and only the top 5-10 are passed on to the LLM",
+              "The cross-encoder discards the bi-encoder's results and searches the whole corpus again",
+              "The 100 are deduplicated but never reordered"
+            ],
+            "correctIndex": 1,
+            "explanation": "Reranking narrows a cheap, broad candidate set into a small, precise one. Feeding only the reranked top few into the LLM's context keeps token usage low and reduces the chance an irrelevant chunk derails the answer.",
+            "id": "e6adc933-93ca-4703-8cf4-4e86d7e6012c"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Passage Re-ranking with BERT (Nogueira & Cho, 2019)",
+          "url": "https://arxiv.org/abs/1901.04085",
+          "id": "3dd4e489-788c-4c36-b648-f6f9f99c2277"
+        }
+      ],
+      "id": "b40c708c-352d-4019-8d25-b32881d8cb59",
+      "publishedDate": "2026-12-18T06:39:31Z"
+    },
+    {
+      "title": "Undercurrents: How AI Is Already Reshaping Work",
+      "subtitle": "Anthropic's December 2026 Economic Index finds real productivity gains in AI-exposed industries — and anxiety rising right alongside them.",
+      "category": "AI News",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "ai economy",
+        "labor market",
+        "anthropic",
+        "productivity",
+        "economic index"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "chart.line.uptrend.xyaxis",
+      "summary": "On December 15, 2026, Anthropic published its latest Economic Index report, 'Undercurrents,' alongside the first-ever monthly release of the underlying Claude usage dataset. It finds productivity growing faster in AI-exposed industries, but most of the effect still hiding beneath headline economic numbers — while worker anxiety about job security climbs faster than confirmed job losses.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "A Data-Backed Look at AI's Economic Footprint",
+          "body": "Anthropic's Economics team published 'Undercurrents' on Dec 15, 2026, pairing a full report with the first monthly release of standardized Claude usage data.",
+          "bullets": [
+            "Combines Claude.ai, Cowork, Claude Code, and API usage with BEA, CPS, Census, NY Fed, and Gallup data",
+            "Starting with this release, Anthropic will publish Economic Index data every month, not just in periodic reports"
+          ],
+          "symbol": "doc.text.magnifyingglass",
+          "id": "f7a81025-5959-4663-84ad-74957d41a4fc",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "Why a Recurring Index, Not a One-Off Survey",
+          "body": "Claims about AI's economic impact are everywhere; verifiable, recurring measurement is rare.",
+          "bullets": [
+            "Monthly survey of a fresh random sample of Claude personal-plan users since April 2026 — about 650 people answered in both the April and October waves",
+            "~17,650 employed respondents had their survey answers matched to their actual Claude conversations (Oct 7 - Nov 13, 2026)",
+            "Past Economic Index reports sampled roughly one week at a time; this release rebuilt the pipeline to sample continuously and aggregate by month"
+          ],
+          "symbol": "calendar.badge.clock",
+          "id": "7a0904a1-2a60-4d23-9c5e-b9294c9bf966",
+          "table": null
+        },
+        {
+          "kind": "solution",
+          "title": "The Headline Finding: A Real Productivity Gap",
+          "body": "Since November 2022, industries more exposed to AI have pulled measurably ahead on productivity.",
+          "bullets": [
+            "Labor productivity up over 20% in AI-exposed industries vs. just 3% in less-exposed ones",
+            "Each 10-point rise in measured AI exposure associates with 2.4 points more annual productivity growth (95% CI: 1.2-3.5)",
+            "Anthropic's own cautious attribution: AI added roughly 0.3-1.0 percentage points per year to US productivity growth since 2025",
+            "Context: overall US labor productivity grew 2.8%/year since 2023, versus 1.3%/year from 2012-2019"
+          ],
+          "symbol": "arrow.up.right",
+          "id": "2fb03123-d2c1-4d6a-8377-cd7ea36e05f7",
+          "table": null
+        },
+        {
+          "kind": "example",
+          "title": "Who's Actually Using Claude for What",
+          "body": "Conversation data shows usage spilling well outside a worker's own job title.",
+          "bullets": [
+            "49% of computing workers' work conversations are about computing — expected",
+            "Legal and education workers spend only ~30% of their conversations on their own occupation's tasks",
+            "Sales workers' conversations: 34% computing-related, just 6% actual sales",
+            "Common cross-cutting uses: office/admin tasks (12%), arts and media (10%), education (8%)"
+          ],
+          "symbol": "person.2.fill",
+          "id": "5d9f2e2c-dde5-45d0-9319-5305dab674ab",
+          "table": null
+        },
+        {
+          "kind": "comparison",
+          "title": "AI-Exposed vs. Less-Exposed Jobs",
+          "body": null,
+          "bullets": [],
+          "symbol": "tablecells",
+          "table": {
+            "headers": [
+              "Metric",
+              "More AI-exposed",
+              "Less AI-exposed"
+            ],
+            "rows": [
+              [
+                "Say AI raises productivity 'a lot/enormously' (Oct 2026)",
+                "84%",
+                "67%"
+              ],
+              [
+                "Unemployment gap vs. other workers (since 2022)",
+                "~1pt lower",
+                "baseline"
+              ],
+              [
+                "Likely to lose a job they want to keep",
+                "11%",
+                "7%"
+              ]
+            ]
+          },
+          "id": "96a1d0e5-c6b3-45b5-8918-a584cdf8224f"
+        },
+        {
+          "kind": "problem",
+          "title": "Anxiety Is Rising Faster Than Confirmed Job Losses",
+          "body": "Several independent surveys, not just Anthropic's own, show growing worry even where hard job-loss numbers haven't moved much.",
+          "bullets": [
+            "NY Fed: average expected chance of job loss in 12 months is 15%, up ~4 points since ChatGPT's release",
+            "Gallup (Aug 2026): 27% worry their job could become obsolete from technology, up from 13% in 2017",
+            "Four-year college enrollment in computing majors is down almost 20% from its 2024 peak, after rising 54% from 2017-2024",
+            "The authors caution: young graduates are only ~2% of the labor force, so their weaker outcomes don't show up in aggregate unemployment"
+          ],
+          "symbol": "exclamationmark.bubble.fill",
+          "id": "1c100dde-d74a-4517-af5e-f19332eccfe2",
+          "table": null
+        },
+        {
+          "kind": "takeaways",
+          "title": "Read the Headline Number Carefully",
+          "body": null,
+          "bullets": [
+            "The productivity-AI link is confounded by remote work, interest rates, and trade — Anthropic's own authors say so",
+            "Survey samples are small and unweighted; some reported differences aren't statistically distinguishable",
+            "The dataset is now open and monthly on Hugging Face (Anthropic/EconomicIndex) — this is a baseline reset, not comparable to older reports",
+            "Net picture: real but modest measured productivity gains, paired with anxiety that's climbing well ahead of confirmed harm"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "id": "4a720bef-1a52-408c-ba97-e1f91dabb173",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "According to the December 2026 Economic Index report, how did labor productivity in AI-exposed industries change since November 2022, compared to less-exposed industries?",
+            "options": [
+              "Both grew at about the same rate",
+              "Up over 20% in AI-exposed industries vs. about 3% in less-exposed ones",
+              "AI-exposed industries actually declined",
+              "The report found no measurable difference"
+            ],
+            "correctIndex": 1,
+            "explanation": "That >20% vs ~3% gap is the report's headline productivity finding — though the authors caution the link to AI specifically is confounded by other factors like remote work and interest rates.",
+            "id": "71ea4b7c-d1ae-4320-b941-0da67a5f8602"
+          },
+          {
+            "prompt": "What changed about how Anthropic publishes Economic Index data starting with this December 2026 release?",
+            "options": [
+              "It stopped publishing usage data entirely",
+              "It switched from periodic full reports to publishing standardized data every month",
+              "It began charging researchers for access",
+              "It merged all historical data into one unchanged time series"
+            ],
+            "correctIndex": 1,
+            "explanation": "This release establishes a monthly cadence and a rebuilt data pipeline — explicitly a 'fresh baseline' not directly comparable to earlier one-off reports, since sampling and classification methods changed.",
+            "id": "cb83deaa-6224-4dfb-a6fa-4ab709dcfc87"
+          },
+          {
+            "prompt": "Which group reported a higher rate of expecting to lose a job they wanted to keep?",
+            "options": [
+              "Workers in less AI-exposed jobs (7%)",
+              "Workers in more AI-exposed jobs (11%)",
+              "Both groups reported exactly 9%",
+              "The survey didn't ask about this"
+            ],
+            "correctIndex": 1,
+            "explanation": "More AI-exposed workers reported an 11% chance vs. 7% for others — a gap that held steady between the April and October survey waves.",
+            "id": "8b8e17b3-b4af-4764-922b-5e0637ce0a8f"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Anthropic Economic Index report: Undercurrents",
+          "url": "https://www.anthropic.com/research/economic-index-december-2026-report",
+          "id": "c3f9b3d5-203e-4754-9562-0e76ae68654a"
+        },
+        {
+          "title": "Anthropic Economic Index data release: December 2026",
+          "url": "https://www.anthropic.com/research/economic-index-data-release-december-2026",
+          "id": "57a93c32-b09a-4691-bfcd-177f63208c0d"
+        }
+      ],
+      "id": "93050237-b970-431c-917a-6df1f35e6abc",
+      "publishedDate": "2026-12-18T06:39:31Z"
+    },
+    {
+      "title": "The Capability Index That Says AI Growth Could Double",
+      "subtitle": "An Anthropic economics paper models recursive AI self-improvement — and most scenarios blow past today's frontier by 2028.",
+      "category": "AI Innovations",
+      "difficulty": "Advanced",
+      "postKind": "paper",
+      "tags": [
+        "ai scaling",
+        "recursive self-improvement",
+        "forecasting",
+        "ai safety",
+        "economics"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "speedometer",
+      "summary": "Published Dec 10, 2026 by Anthropic's economics team, this paper models AI research as a feedback loop — automation speeding progress up, 'ideas getting harder to find' and hard-to-automate bottleneck tasks slowing it down. Across 219 calibrated scenarios, most project AI capability growth roughly doubling its recent pace by the end of 2028, while the authors themselves flag how fast that outruns anything benchmarks can validate.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Can AI Speed Up Its Own Progress?",
+          "body": "On Dec 10, 2026, Anthropic's economics team — including growth economist Charles I. Jones — published a model asking whether AI R&D is becoming a self-reinforcing loop.",
+          "bullets": [
+            "Frames the question around Demis Hassabis's 'foothills of the singularity' and Dario Amodei's warning that progress 'may become staggeringly fast'",
+            "Anthropic says its internal data suggests AI may already be roughly doubling the company's own rate of capability progress"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "id": "3bdff1f7-f5a2-4183-87b0-1e41a7b846b3",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "Four Forces Pulling in Different Directions",
+          "body": "The model isn't just 'AI helps AI' — it nets out four competing channels, and which one wins is an empirical question, not a given.",
+          "bullets": [
+            "Research inputs: more researchers and compute help, but with diminishing returns",
+            "Ideas getting harder to find: each new gain costs more effort than the last",
+            "Automation: AI doing AI research is a positive feedback loop — the engine of acceleration",
+            "Weak links: hard-to-automate bottleneck tasks (like research taste) cap how fast the whole system can move"
+          ],
+          "symbol": "arrow.left.and.right",
+          "id": "29cdb6ed-5d37-4e46-b0ae-b031830bef4a",
+          "table": null
+        },
+        {
+          "kind": "solution",
+          "title": "Measuring Progress With One Ruler: the AECI",
+          "body": "To make 'capability' comparable over time, the paper uses the Anthropic Epoch Capabilities Index (AECI) — Anthropic's adaptation of Epoch AI's capability index.",
+          "bullets": [
+            "Calibrated on real data points from Claude Opus 3 through recent internal models, spanning 2024 to end of 2026",
+            "Unmeasurable parameters are swept across a range of plausible values rather than fixed at one guess",
+            "219 total scenarios: 108 with constant compute elasticity, 108 with rising compute elasticity, 3 'uneven progress' cases"
+          ],
+          "symbol": "ruler.fill",
+          "id": "1a1a7fa2-701c-4a8e-a00d-f29071bb3597",
+          "table": null
+        },
+        {
+          "kind": "comparison",
+          "title": "Where the Scenarios Land by End of 2028",
+          "body": "An AECI of 300 would put the frontier as far above today's models as today's frontier is above GPT-2 (2019).",
+          "bullets": [],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Scenario family",
+              "Share reaching AECI 300 by end of 2028"
+            ],
+            "rows": [
+              [
+                "Constant compute elasticity (108 runs)",
+                "44%"
+              ],
+              [
+                "Rising compute elasticity (108 runs)",
+                "94%"
+              ],
+              [
+                "Uneven progress (3 cases)",
+                "1 of 3"
+              ]
+            ]
+          },
+          "id": "ad9f1d9f-a2d6-4000-9c5f-bf0a35650816"
+        },
+        {
+          "kind": "example",
+          "title": "When an Exponential Outruns Intuition",
+          "body": "The paper also translates AECI points into a time-horizon metric: roughly every 5 points doubles the length of software tasks AI can complete at a 50% success rate.",
+          "bullets": [
+            "Today: roughly a week of equivalent human work at 50% reliability",
+            "Extrapolated to the projected 2028 AECI level: over 100,000 years of task-length-equivalent",
+            "The authors themselves call this figure 'nearly meaningless' — it's so far beyond anything current benchmarks can measure that it's a sign the metric has broken down, not a literal forecast"
+          ],
+          "symbol": "hourglass",
+          "id": "fc093753-0bfa-42e1-8ffd-643b88abdf58",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "Why the Headline Number Isn't a Prophecy",
+          "body": "The model is explicitly a 'business as usual' counterfactual — not a claim that labs will let it play out unchecked.",
+          "bullets": [
+            "AECI blends multiple benchmarks; how they're combined can misstate what's actually improving",
+            "Gains concentrated in coding and math may not transfer to other domains",
+            "Intelligence isn't GDP — real-world validation, trials, and regulatory approval (e.g., for a medical cure) lag far behind raw capability",
+            "The model assumes no deliberate slowdown — but Anthropic has already said it delayed pretraining its next frontier model specifically on safety grounds"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "33e04b13-03c8-4b64-b820-fc26da1bdea4",
+          "table": null
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Real Point Isn't the Number",
+          "body": null,
+          "bullets": [
+            "Recursive self-improvement is a model-able dynamic now, not just rhetoric — 'automation' is the economist's word for AI doing AI R&D",
+            "A single capability index makes a trend legible, but also lets its own blind spots dominate the headline conclusion",
+            "The authors' own framing: a 'better than even chance' of vastly superhuman cognitive performance by end of 2028 absent intervention — stated as a call to pressure-test the assumptions, not a firm prediction",
+            "Read alongside Anthropic's own risk-report updates, this paper is the modeling work behind why the company says it's slowing certain training runs down"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "id": "5c315e46-267d-4ffb-9299-188e0d0d77e0",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What does the AECI (Anthropic Epoch Capabilities Index) measure?",
+            "options": [
+              "Anthropic's quarterly revenue from API usage",
+              "A single composite index tracking AI capability level over time, adapted from Epoch AI's index",
+              "The number of parameters in Anthropic's models",
+              "Customer satisfaction scores for Claude"
+            ],
+            "correctIndex": 1,
+            "explanation": "The AECI is Anthropic's own version of Epoch AI's capability index — a single number meant to make capability progress comparable across time, calibrated using real data from Claude Opus 3 through recent internal models.",
+            "id": "b1c466f9-c44a-4dce-93bc-638a4ebdddbf"
+          },
+          {
+            "prompt": "Which of the model's four channels represents AI directly speeding up its own research?",
+            "options": [
+              "Ideas getting harder to find",
+              "Weak links (hard-to-automate bottleneck tasks)",
+              "Automation — AI performing AI R&D, creating a positive feedback loop",
+              "Diminishing returns to research inputs"
+            ],
+            "correctIndex": 2,
+            "explanation": "Automation is the channel economists use to describe AI doing AI research itself — the engine behind recursive self-improvement. The other three channels (diminishing returns, harder-to-find ideas, and weak links) all work to slow progress down instead.",
+            "id": "0ce91968-24dd-4bfb-81e6-bf26f499db2b"
+          },
+          {
+            "prompt": "Why do the paper's own authors call the '100,000+ years of task length by 2028' figure nearly meaningless?",
+            "options": [
+              "Because they made an arithmetic error in the paper",
+              "Because it's an extrapolation so far beyond anything current benchmarks can actually measure or validate",
+              "Because task-length is not a real metric anyone uses",
+              "Because they don't believe AI will improve at all"
+            ],
+            "correctIndex": 1,
+            "explanation": "The authors flag this themselves: when an exponential metric is extrapolated this far past the range it was calibrated on, the number stops being a meaningful forecast and instead signals that the metric — or the extrapolation — has broken down.",
+            "id": "b3beea54-87a6-4c19-a647-b3d58bd5eb1b"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Understanding the acceleration in AI capabilities",
+          "url": "https://www.anthropic.com/research/acceleration-in-ai-capabilities",
+          "id": "ce0dd743-1454-4ac8-8d45-13f59fcd4456"
+        }
+      ],
+      "id": "c89ab18f-ff6a-41a0-99e0-6e87119c3cc5",
+      "publishedDate": "2026-12-18T06:39:31Z"
+    },
+    {
       "id": "3c7c0e0b-2825-4432-b967-539dd8792d80",
       "title": "Claude Found a Hidden Dwarf Planet by Writing Its Own Search Code",
       "subtitle": "A grad student's open-ended prompt turned Claude into a one-person survey team — and it found something real.",
@@ -10555,527 +11099,6 @@
           "url": "https://www.anthropic.com/research/measuring-capabilities-pacing-frontier"
         }
       ]
-    },
-    {
-      "id": "4fb2a90e-ee67-45d2-8468-1904f0d3dde6",
-      "title": "Speculative Decoding: Guessing Tokens to Go Faster",
-      "subtitle": "A cheap draft model guesses several tokens ahead. The big model checks them all in one pass — for free.",
-      "category": "LLMs",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "inference-optimization",
-        "llm-serving",
-        "speculative-decoding",
-        "latency",
-        "transformers"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "hare.fill",
-      "summary": "LLM decoding generates one token at a time and is bottlenecked by GPU memory bandwidth, not compute — so most of the chip sits idle during generation. Speculative decoding exploits that idle compute: a small draft model guesses several tokens ahead, and the large model verifies the whole guess in a single parallel pass, accepting the matching prefix and resampling only where the draft was wrong — with zero change to output quality.",
-      "publishedDate": "2026-12-12T00:36:56Z",
-      "slides": [
-        {
-          "id": "b06b8075-418d-4d19-9b60-9b5fe75801ae",
-          "kind": "cover",
-          "title": "Why does your chatbot type one word at a time?",
-          "body": "Autoregressive decoding generates a single token, feeds it back in, and repeats — and the GPU is mostly idle while it waits on memory, not math.",
-          "bullets": [],
-          "symbol": "hare.fill",
-          "table": null
-        },
-        {
-          "id": "5802f138-b7ca-4c13-8eb6-b9dc57b05d23",
-          "kind": "problem",
-          "title": "Decoding is memory-bound, not compute-bound",
-          "body": null,
-          "bullets": [
-            "Generating one token means one full forward pass through every layer — but that pass reads far more weight data from GPU memory than it does arithmetic",
-            "The GPU's compute units sit mostly idle waiting for weights to stream in, token after token, one at a time",
-            "A large model with a 1-token batch wastes the same compute budget that could, in principle, verify 4-5 tokens in parallel for nearly the same cost"
-          ],
-          "symbol": "memorychip.fill",
-          "table": null
-        },
-        {
-          "id": "2dfb2c29-0b7e-4eae-b47a-a6decdc9980e",
-          "kind": "solution",
-          "title": "Draft, then verify in one shot",
-          "body": "The core trick: let a small, fast model guess ahead, then let the big model check the whole guess in parallel instead of generating token-by-token itself.",
-          "bullets": [
-            "A small 'draft' model (often a distilled or smaller sibling of the target model) generates K tokens autoregressively — cheap, because it's small",
-            "The large 'target' model runs ONE forward pass over all K draft tokens at once, scoring each position in parallel — this is the step that would normally cost K sequential passes",
-            "Each draft token is accepted if it matches what the target model would have sampled; rejection sampling guarantees the final output has exactly the same distribution as running the target model alone",
-            "At the first rejected token, the target model's own distribution is used to resample — so the sequence continues correctly from there"
-          ],
-          "symbol": "arrow.triangle.2.circlepath",
-          "table": null
-        },
-        {
-          "id": "c8dac47a-d96a-4b03-985d-bf23e3d793f1",
-          "kind": "example",
-          "title": "Worked example: drafting a sentence",
-          "body": "Draft model proposes 4 tokens for '[The capital of France is] ___ ___ ___ ___'.",
-          "bullets": [
-            "Draft guesses: 'Paris', 'a', 'historic', 'city' — 4 tokens, generated one at a time by the cheap model",
-            "Target model verifies all 4 positions in a single parallel pass: it agrees on 'Paris', disagrees starting at position 2",
-            "Accept 'Paris' (1 free token), discard the rest, resample position 2 from the target model's own distribution — say it picks 'a' anyway, or something else",
-            "Net result for this step: 1-2 tokens produced for the price of one target-model forward pass instead of one-at-a-time generation"
-          ],
-          "symbol": "text.cursor",
-          "table": null
-        },
-        {
-          "id": "2404dd6b-b379-4b04-9c7c-ae4d36a94989",
-          "kind": "comparison",
-          "title": "Speculative decoding vs. other speed tricks",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells.fill",
-          "table": {
-            "headers": [
-              "Technique",
-              "Changes output quality?",
-              "What it costs you"
-            ],
-            "rows": [
-              [
-                "Speculative decoding",
-                "No — same output distribution as the target model",
-                "Extra VRAM and compute for a draft model"
-              ],
-              [
-                "Quantization (e.g. int8/int4)",
-                "Slightly — small precision loss",
-                "Some accuracy, in exchange for memory and speed"
-              ],
-              [
-                "Smaller model / distillation",
-                "Yes — a genuinely weaker model",
-                "Capability, in exchange for latency and cost"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "0bece2df-3a16-43dd-a7f4-598dcf33145c",
-          "kind": "problem",
-          "title": "When it doesn't help — or actively hurts",
-          "body": null,
-          "bullets": [
-            "Only pays off when decoding is latency-bound (single or few concurrent requests) — once you're serving large batches, the GPU is already compute-saturated and there's no idle capacity left to exploit",
-            "Speedup depends entirely on the draft model's acceptance rate: a draft that rarely matches the target wastes the verification pass instead of saving time",
-            "Needs a draft model that's both fast and well-aligned with the target's behavior — usually from the same model family, or specifically trained/distilled for this role",
-            "Adds serving complexity and extra GPU memory for a second model running alongside the main one"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "dbad8c69-d282-41f6-bec9-c0c363c1a84f",
-          "kind": "takeaways",
-          "title": "The idea in one line",
-          "body": null,
-          "bullets": [
-            "Decoding is bottlenecked by memory bandwidth, not math — speculative decoding spends the idle compute on verifying guesses instead of generating one token at a time",
-            "It's a pure latency win with no quality tradeoff, because rejection sampling guarantees the same output distribution as standard decoding",
-            "It shines for single-stream, latency-sensitive serving; it has little to offer once you're already running large, throughput-maximizing batches"
-          ],
-          "symbol": "bolt.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "a7803cb8-e94d-401e-be93-83a8be0f4a87",
-            "prompt": "Why is single-token LLM decoding usually described as 'memory-bandwidth bound' rather than 'compute bound'?",
-            "options": [
-              "GPUs don't have enough compute units for transformers",
-              "Each forward pass streams a large amount of weight data from memory relative to the arithmetic performed, leaving compute units mostly idle",
-              "Memory bandwidth bound just means the model is too large to fit in VRAM",
-              "It isn't — decoding is always compute bound"
-            ],
-            "correctIndex": 1,
-            "explanation": "With a batch of one token, the GPU spends most of its time waiting on weights streaming from memory rather than doing math — which is exactly the idle capacity speculative decoding puts to use."
-          },
-          {
-            "id": "71326994-53cb-422f-94e3-1d40c26e450a",
-            "prompt": "Why doesn't speculative decoding change the quality of the generated text?",
-            "options": [
-              "It only works with models that have already been fine-tuned for it",
-              "Draft tokens are accepted or rejected using rejection sampling against the target model's own distribution, so the final output matches running the target model alone",
-              "The draft model is always more accurate than the target model",
-              "Quality loss is accepted as a tradeoff for speed"
-            ],
-            "correctIndex": 1,
-            "explanation": "The rejection-sampling scheme is specifically designed so the accepted sequence has exactly the same probability distribution as sampling from the target model one token at a time — no quality is traded away."
-          },
-          {
-            "id": "614a7802-81f8-435e-89e4-48a6d5da423e",
-            "prompt": "In which serving scenario does speculative decoding provide the LEAST benefit?",
-            "options": [
-              "A single user chatting in a low-latency interactive session",
-              "A large, throughput-maximizing batch of concurrent requests that already saturates GPU compute",
-              "A coding assistant generating one completion at a time",
-              "Any scenario — it always provides the same benefit"
-            ],
-            "correctIndex": 1,
-            "explanation": "Speculative decoding exploits compute that would otherwise sit idle during latency-bound, low-batch decoding. Once batch sizes grow large enough to saturate compute anyway, that idle capacity disappears and the technique has little left to offer."
-          }
-        ]
-      },
-      "references": []
-    },
-    {
-      "id": "e2109eb6-7272-4b54-82a8-e8f87a7ea271",
-      "title": "Anthropic Surveyed 2,000 Claude Users on AI and Wellbeing",
-      "subtitle": "Not 'is Claude safe' — does using it daily help or hurt your life?",
-      "category": "AI Concepts",
-      "difficulty": "Advanced",
-      "postKind": "paper",
-      "tags": [
-        "wellbeing",
-        "user-study",
-        "claude",
-        "social-science",
-        "ai-safety"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "heart.text.square.fill",
-      "summary": "Anthropic's Societal Impacts team ran a year-long observational study of ~2,000 Claude.ai users tracking life satisfaction, capabilities, self-knowledge, and relationships. The strongest predictor of wellbeing wasn't how much people used Claude — it was how deliberately.",
-      "slides": [
-        {
-          "id": "7fac0009-698f-453b-bf06-686175344b38",
-          "kind": "cover",
-          "title": "What happens to people who use AI every day?",
-          "body": "Anthropic's Societal Impacts team didn't ask whether Claude is safe — they asked whether using it changes life satisfaction, skills, self-knowledge, and relationships for the people who actually use it.",
-          "bullets": [],
-          "symbol": "heart.text.square.fill",
-          "table": null
-        },
-        {
-          "id": "5059db50-3a5d-4221-afe9-b4f9bd08ed72",
-          "kind": "problem",
-          "title": "'Is AI good for you' is a hard thing to measure honestly",
-          "body": null,
-          "bullets": [
-            "No ethical way to randomly assign people to stop using Claude — so no control group, only correlations",
-            "Wellbeing isn't one number: the team tracked 4 separate axes, not a single score",
-            "Self-report surveys are noisy — internal consistency here was only Cronbach's alpha 0.60–0.69"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "7ea55665-ca6e-47d2-b2b0-49e2cd83cc92",
-          "kind": "solution",
-          "title": "The design: survey + AI-led interviews + real usage logs",
-          "body": null,
-          "bullets": [
-            "2,192 users surveyed and interviewed in March 2026; 624 retaken in September after passing attention checks",
-            "Anthropic's own 'Interviewer' model conducted the qualitative interviews, not a human",
-            "Combined self-reported 'intentionality' scores with actual time-spent and conversation-count telemetry",
-            "4 wellbeing axes loosely based on self-determination theory: life satisfaction, capabilities, self-knowledge, relationships"
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "821ef01c-c848-4f23-a1a6-f453036b3ce9",
-          "kind": "comparison",
-          "title": "The headline isn't how much people use Claude — it's how deliberately",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells.fill",
-          "table": {
-            "headers": [
-              "Factor",
-              "Link to wellbeing"
-            ],
-            "rows": [
-              [
-                "Deliberate ('intentional') use",
-                "Correlated with all 4 measures; strongest with self-knowledge (r=0.36)"
-              ],
-              [
-                "Raw time spent on Claude.ai",
-                "Almost no correlation with wellbeing"
-              ],
-              [
-                "Minutes spent in Claude Code",
-                "Linked to higher life satisfaction (β=0.12) and capabilities (β=0.13)"
-              ],
-              [
-                "Feeling 'augmented' by AI",
-                "Higher wellbeing (β=0.09–0.17)"
-              ],
-              [
-                "Feeling 'resigned' to AI",
-                "Lower wellbeing (β=−0.10 to −0.15)"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "0c3bbb29-6d38-4431-8ff7-41f4a165b792",
-          "kind": "example",
-          "title": "Two heavy users, two outcomes",
-          "body": "The study didn't just measure averages — it found the same usage volume produced very different outcomes depending on intent.",
-          "bullets": [
-            "A user who logs in to automate one specific task and logs off scores high on 'intentional use' and reports feeling more capable",
-            "Among heavy, habitual users aged 18–24, 25% reported a skill feeling worse — versus 7% of users 45 and older",
-            "Among men specifically, heavier use of Claude for emotional support correlated with feeling slightly less capable (β = −0.11)"
-          ],
-          "symbol": "person.2.fill",
-          "table": null
-        },
-        {
-          "id": "e4eb43d2-2b25-4ca7-ac93-b96bdf650af6",
-          "kind": "takeaways",
-          "title": "Read the limitations before you read the headline",
-          "body": null,
-          "bullets": [
-            "Correlational design: can't separate 'AI changes wellbeing' from 'wellbeing changes AI use' from a third factor driving both",
-            "Only 28% of March participants returned in September — survivors skew toward heavy, paying users, so the follow-up sample isn't representative",
-            "The 'capabilities' score dipped slightly in the follow-up cohort (4.21→4.12), unexplained by Claude usage changes — a signal to watch, not proof AI erodes skill"
-          ],
-          "symbol": "scalemass.fill",
-          "table": null
-        },
-        {
-          "id": "1a8edebc-f0d1-421a-bc31-02b90b272802",
-          "kind": "takeaways",
-          "title": "What to actually take from this",
-          "body": null,
-          "bullets": [
-            "Intentionality, not quantity, was the strongest wellbeing signal Anthropic found in its own users",
-            "Claude Code minutes correlated with wellbeing gains; passive Claude.ai browsing time didn't",
-            "Anthropic is funding follow-up work with external researchers and piloting outside access to usage data — rare for an AI lab's own user research"
-          ],
-          "symbol": "checklist",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "c4270757-f445-42a2-a6e1-eb24e4b069fb",
-            "prompt": "What research design did Anthropic use, and what's its main limitation?",
-            "options": [
-              "A randomized controlled trial with no limitations",
-              "An observational study with no non-Claude control group, so it can't establish causation",
-              "A lab experiment with randomized assignment",
-              "A pure qualitative interview study with no numbers"
-            ],
-            "correctIndex": 1,
-            "explanation": "It's observational: users weren't randomly assigned to use or not use Claude, so every finding is a correlation, not proof that AI use caused the outcome."
-          },
-          {
-            "id": "9097bd27-9213-40c8-b6aa-a57d1f8c85a4",
-            "prompt": "Which factor correlated most strongly with self-knowledge in the study?",
-            "options": [
-              "Total hours logged into Claude.ai",
-              "Participant age",
-              "Self-reported intentional/deliberate use (r = 0.36)",
-              "Gender"
-            ],
-            "correctIndex": 2,
-            "explanation": "Intentionality — using Claude as a deliberate choice rather than a habitual default — had the strongest link of any factor measured, especially with self-knowledge."
-          },
-          {
-            "id": "952cbf40-6435-4a50-870d-e10db37a11a1",
-            "prompt": "What happened to the 'capabilities' wellbeing score between March and September in the 624-person follow-up cohort?",
-            "options": [
-              "It rose sharply across all ages",
-              "It stayed completely flat",
-              "It dropped slightly (4.21→4.12), with a bigger drop among 18–24 year-olds, not explained by changes in Claude use",
-              "It wasn't measured a second time"
-            ],
-            "correctIndex": 2,
-            "explanation": "The dip is real in this sample but the paper is explicit that changes in how people used Claude didn't explain it — so it's a flag for more research, not a verdict."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "da2c55b3-26b8-4d25-80db-2518ac0cc8b3",
-          "title": "Wellbeing and AI use: A study of 2,000 Claude users",
-          "url": "https://www.anthropic.com/research/wellbeing-ai-use"
-        }
-      ],
-      "publishedDate": "2026-12-11T18:37:19Z"
-    },
-    {
-      "id": "5ffdc7b9-a524-428b-bd72-0bd213c17d2c",
-      "title": "Google Opens Gemini Agent to 300+ Connectors, 20 Partner Plugins",
-      "subtitle": "A connector gets your agent into an app. A plugin teaches it how to actually use it.",
-      "category": "AI News",
-      "difficulty": "Intermediate",
-      "postKind": "release",
-      "tags": [
-        "gemini",
-        "mcp",
-        "enterprise-ai",
-        "agents",
-        "google-cloud"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "puzzlepiece.extension.fill",
-      "summary": "On December 9, 2026, Google Cloud launched partner plugins and 300+ MCP connectors for the Gemini agent, pairing raw API access with vendor-authored 'skills' for tools like GitHub, Salesforce, and Workday — plus governance controls like permission inheritance and human-in-the-loop approvals.",
-      "slides": [
-        {
-          "id": "8652ba8d-002d-4c64-9536-a8be69e4fd10",
-          "kind": "cover",
-          "title": "Your enterprise agent just got 300 new hands",
-          "body": "Google Cloud launched partner plugins and MCP connectors for the Gemini agent — turning a bot that can read your data into one that's pre-taught how your actual tools work.",
-          "bullets": [],
-          "symbol": "puzzlepiece.extension.fill",
-          "table": null
-        },
-        {
-          "id": "aedfa0ba-e24d-46b2-92ff-b920d84d6d7b",
-          "kind": "problem",
-          "title": "A connector gets Gemini into Salesforce. It doesn't teach it to use Salesforce well.",
-          "body": null,
-          "bullets": [
-            "A plain MCP connector just exposes an API — the agent still improvises multi-step workflows from scratch each time",
-            "Getting that right previously meant hand-written prompts, rebuilt per customer and per tool",
-            "Google's fix: pair the connection with skills the software vendor itself wrote"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "7a5a4044-80b6-4f95-9cc4-51c6e366b1db",
-          "kind": "solution",
-          "title": "The stack: connectors, validated plugins, and skills on top",
-          "body": null,
-          "bullets": [
-            "300+ MCP connectors ship day one on Team and Enterprise plans — ERP, CRM, dev tools, databases, BI",
-            "20+ 'validated' launch plugins pair a connector with vendor-written skills: GitHub, Slack, Atlassian, Datadog, Salesforce, ServiceNow, Workday, MongoDB, Neo4j among them",
-            "Permission inheritance: plugins run under the end user's own OAuth credentials and RBAC, so Gemini can't access or change anything that user couldn't",
-            "Knowledge Catalog, on by default, grounds answers in enterprise data — Google claims ~4x higher accuracy, up to 33% lower latency, up to 75% fewer tokens"
-          ],
-          "symbol": "gearshape.2.fill",
-          "table": null
-        },
-        {
-          "id": "781cb97f-2b7c-4aa0-9724-97c080a05651",
-          "kind": "comparison",
-          "title": "Connector vs. plugin",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells.fill",
-          "table": {
-            "headers": [
-              "Connector alone",
-              "Partner plugin"
-            ],
-            "rows": [
-              [
-                "Read/write access to the app's API",
-                "Same access, plus vendor-authored skills"
-              ],
-              [
-                "Agent improvises the workflow each time",
-                "Pre-taught multi-step workflows, no custom prompting"
-              ],
-              [
-                "Governance: OAuth + RBAC only",
-                "Adds anomaly detection, semantic policy checks, human-in-the-loop approval gates"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "081ce23c-74e2-4381-aa0b-71546505edaf",
-          "kind": "example",
-          "title": "30 minutes instead of 2 hours",
-          "body": "Google's own early-access examples are concrete about the time saved, not just the capability added.",
-          "bullets": [
-            "Deloitte Consulting: Gemini scans Outlook for go-to-market requests and drafts the resulting PowerPoint — cutting the task from a couple of hours to under 30 minutes",
-            "AirAsia Next: Gemini monitors live production data in BigQuery and turns findings into engineering fixes and reports",
-            "Pyl.Tech: a Gemini + HubSpot + Gmail + Drive pipeline builds client proposals, saved back as reusable skills in a registry"
-          ],
-          "symbol": "briefcase.fill",
-          "table": null
-        },
-        {
-          "id": "a3db6f50-fe28-44b1-9c8a-d578f0c4358c",
-          "kind": "takeaways",
-          "title": "Read the fine print before connecting production systems",
-          "body": null,
-          "bullets": [
-            "Human-in-the-loop approval is opt-in per action type (ticket updates, pricing changes, comms) — teams must configure which actions need sign-off, or risk silent autonomous writes",
-            "'No data used for training' is Google's policy claim, not an independently audited guarantee — verify it against your own compliance requirements",
-            "The 4x accuracy / 33% latency / 75% token numbers are Google's own Knowledge Catalog benchmarks, not third-party verified"
-          ],
-          "symbol": "lock.shield.fill",
-          "table": null
-        },
-        {
-          "id": "6ff51ed2-bc8f-483d-b9b7-7a8a0e724399",
-          "kind": "takeaways",
-          "title": "What this means if you're evaluating agent platforms",
-          "body": null,
-          "bullets": [
-            "Gemini agent's value now depends on vendor-maintained skills, not just raw model quality — it's a platform bet, not just a model upgrade",
-            "MCP is now Google's standard enterprise integration layer too, not only an Anthropic/OpenAI convention",
-            "Ask who wrote the skill behind a connector, not just whether the connector exists"
-          ],
-          "symbol": "checklist",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "c5f3ac06-efd0-4746-be12-68513a3cae2f",
-            "prompt": "What's the key difference between a plain MCP connector and a Google 'partner plugin' in this launch?",
-            "options": [
-              "Plugins run on faster hardware",
-              "A plugin pairs the same MCP connection with vendor-authored skills that teach multi-step workflows, instead of just exposing an API",
-              "Connectors require OAuth and plugins don't",
-              "There is no real difference"
-            ],
-            "correctIndex": 1,
-            "explanation": "The connector is the pipe; the plugin adds vendor-written 'skills' on top so the agent doesn't have to improvise workflows from a blank prompt each time."
-          },
-          {
-            "id": "3abf844d-7d03-4299-9054-77c384550935",
-            "prompt": "How does 'permission inheritance' limit what a plugin-powered Gemini agent can do?",
-            "options": [
-              "It blocks the agent from calling any MCP tool",
-              "It restricts the agent to read-only access everywhere",
-              "The agent runs under the end user's own OAuth credentials and RBAC, so it can't access or change anything that user couldn't",
-              "It requires re-entering an admin password for every action"
-            ],
-            "correctIndex": 2,
-            "explanation": "Permission inheritance ties the agent's capability ceiling to the logged-in human's existing access — it's not a separate, broader grant."
-          },
-          {
-            "id": "a7a56029-0d7d-4325-8867-b361e8dd9135",
-            "prompt": "Which launch numbers should be read with the most caution, and why?",
-            "options": [
-              "The partner list, because it's unverifiable",
-              "The Knowledge Catalog's accuracy/latency/token-reduction figures, because they are Google's own benchmark claims, not independently audited",
-              "The count of connectors, because it's an estimate",
-              "None of the numbers need caution"
-            ],
-            "correctIndex": 1,
-            "explanation": "Vendor-reported performance benchmarks in a launch post are a claim, not a third-party audit — worth validating against your own workload before relying on them."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "526dff23-1e68-402d-a686-bcbb7c4d3035",
-          "title": "Bringing context to Gemini agent: Introducing 20+ partner plugins and 300+ connectors",
-          "url": "https://cloud.google.com/blog/topics/partners/introducing-partner-plugins"
-        }
-      ],
-      "publishedDate": "2026-12-11T18:37:19Z"
     }
   ]
 }
