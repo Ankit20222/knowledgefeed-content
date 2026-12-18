@@ -1,6 +1,206 @@
 {
   "posts": [
     {
+      "title": "PagedAttention: Why vLLM Stopped Wasting GPU Memory",
+      "subtitle": "Borrowing the OS idea of virtual memory paging to stop LLM servers from reserving memory they'll never use.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "llm-serving",
+        "inference-optimization",
+        "kv-cache",
+        "vllm",
+        "gpu-memory",
+        "throughput"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "square.stack.3d.up.fill",
+      "summary": "Naive LLM serving reserves a worst-case, contiguous chunk of GPU memory for every request's KV cache, wasting most of it to fragmentation. PagedAttention splits the KV cache into small fixed-size blocks allocated on demand — the same trick operating systems use for virtual memory — and pairs it with continuous batching so the GPU never sits idle waiting for a batch to finish.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Every Request Reserves Memory It May Never Use",
+          "body": "Serving an LLM means keeping a running key-value (KV) cache per request so attention doesn't recompute every past token. That cache grows with every generated token — and naive systems don't know in advance how long a request will run.",
+          "bullets": [
+            "A 2048-token max-length reservation is paid upfront even if the model stops after 50 tokens",
+            "PagedAttention and continuous batching are the two ideas behind vLLM, now standard in most production LLM serving stacks"
+          ],
+          "symbol": "square.stack.3d.up.fill",
+          "table": null,
+          "id": "507b48e1-5d19-4fff-bfc9-acb9310489b6"
+        },
+        {
+          "kind": "problem",
+          "title": "Contiguous Allocation Fragments the GPU",
+          "body": "Early serving systems allocate one contiguous slab of GPU memory per sequence, sized for the maximum possible output length, because attention kernels expected the KV cache to live in one unbroken block.",
+          "bullets": [
+            "Internal fragmentation: a request that finishes in 80 tokens still holds a 2048-token-sized reservation for its whole lifetime",
+            "External fragmentation: variable-length reservations leave gaps between sequences too small for the next request to use",
+            "The original vLLM paper (Kwon et al., 2023) reports that this waste was typically 60-80% of allocated KV cache memory in prior systems",
+            "Wasted memory directly caps how many requests can be batched together — the single biggest lever on serving throughput"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "9b7ff202-96a7-43ee-ade7-e10c3ea3fdc4"
+        },
+        {
+          "kind": "solution",
+          "title": "Treat the KV Cache Like Virtual Memory Pages",
+          "body": "PagedAttention splits each sequence's KV cache into fixed-size blocks (e.g. 16 tokens each) that don't need to sit next to each other in GPU memory. A per-sequence block table maps logical block numbers to wherever physical blocks actually landed.",
+          "bullets": [
+            "Blocks are allocated one at a time, only as the sequence actually grows — no upfront worst-case reservation",
+            "The attention kernel is rewritten to fetch KV pairs block-by-block through the block table instead of assuming one contiguous span",
+            "Near-zero internal fragmentation: at most one partially-filled block is ever wasted per sequence",
+            "Identical to how an OS maps virtual pages to scattered physical frames — same idea, applied to GPU memory instead of RAM"
+          ],
+          "symbol": "square.grid.3x3.fill",
+          "table": null,
+          "id": "b2088924-f232-4505-9d91-7fd170f393bf"
+        },
+        {
+          "kind": "architecture",
+          "title": "Continuous Batching Keeps the GPU Fed",
+          "body": "Static batching waits for every sequence in a batch to finish before starting the next batch — so a batch of 32 requests runs only as fast as its single longest output. Continuous (iteration-level) batching instead checks after every generation step which sequences finished, evicts them, and immediately slots in new requests from the queue.",
+          "bullets": [
+            "Scheduling happens per decoding step, not per whole batch — GPU utilization no longer depends on the slowest sequence in a stale batch",
+            "PagedAttention makes this cheap: a freed sequence's blocks return to a shared pool instantly, no memory copy or compaction needed",
+            "Together they let effective batch size stay high throughout serving instead of shrinking as requests finish early"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "table": null,
+          "id": "41de26aa-7860-44f2-a124-ed2b83ed0429"
+        },
+        {
+          "kind": "comparison",
+          "title": "Naive Serving vs. PagedAttention + Continuous Batching",
+          "body": "Reported figures are from the original vLLM paper (Kwon et al., 2023) comparing against the serving systems available at the time.",
+          "bullets": [],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Aspect",
+              "Naive / Static Batching",
+              "PagedAttention + Continuous Batching"
+            ],
+            "rows": [
+              [
+                "KV cache memory waste",
+                "~60-80% (reported)",
+                "Near-zero internal fragmentation"
+              ],
+              [
+                "Batch composition",
+                "Fixed until all sequences finish",
+                "Changes every decoding step"
+              ],
+              [
+                "New request admitted when",
+                "Previous batch fully completes",
+                "Any step a slot frees up"
+              ],
+              [
+                "Reported throughput vs. naive HF serving",
+                "1x baseline",
+                "Up to ~24x (paper-reported)"
+              ],
+              [
+                "Reported throughput vs. other optimized systems (e.g. FasterTransformer, Orca)",
+                "1x baseline",
+                "~2-4x (paper-reported)"
+              ]
+            ]
+          },
+          "id": "595b0a79-64b0-4601-8109-6ce1b226cdfb"
+        },
+        {
+          "kind": "example",
+          "title": "100 Concurrent Chat Requests, One GPU",
+          "body": "Say a GPU can hold 4,000 KV-cache blocks of 16 tokens each (64,000 tokens of cache total), and 100 chat requests arrive with prompts around 200 tokens but wildly different reply lengths (10 to 500 tokens).",
+          "bullets": [
+            "Static batching: picks a batch of, say, 20 requests and runs all of them until the longest one (500 tokens) finishes — the 10-token replies sit 'done' but still occupy their batch slot for hundreds of wasted steps",
+            "Paged + continuous batching: the moment a short reply finishes at step 10, its blocks return to the pool and a new queued request starts immediately, so the GPU is always decoding close to its max concurrent sequence count",
+            "Net effect at scale: far more of the 100 requests are in flight at once, and total wall-clock time to serve all of them drops sharply — the exact mechanism behind vLLM's throughput gains"
+          ],
+          "symbol": "person.3.fill",
+          "table": null,
+          "id": "bc0c31a0-1211-4c2b-b235-50fcc22059af"
+        },
+        {
+          "kind": "concept",
+          "title": "Where Paging Doesn't Pay Off",
+          "body": "PagedAttention is a serving-system optimization, not a free lunch in every setting.",
+          "bullets": [
+            "Block-table indirection adds a small per-step lookup overhead — negligible at scale, but pointless for a single local request with no concurrency to exploit",
+            "Picking the block size matters: too small and you pay more indirection overhead; too large and you're back to coarser internal fragmentation",
+            "It optimizes memory and throughput, not raw per-token latency for one isolated request — pair it with speculative decoding if latency, not throughput, is the bottleneck",
+            "Advanced sharing features (e.g. copy-on-write blocks for beam search or shared prompt prefixes) add real implementation complexity most teams get from a library like vLLM rather than building themselves"
+          ],
+          "symbol": "xmark.octagon.fill",
+          "table": null,
+          "id": "b62b9eb6-441c-4763-971f-f9b74a386851"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Core Idea, Compressed",
+          "body": "Two ideas, borrowed from operating systems and batch scheduling, turned LLM serving from memory-bound and bursty into something close to fully utilized.",
+          "bullets": [
+            "PagedAttention: non-contiguous, fixed-size KV cache blocks allocated on demand — eliminates most internal fragmentation",
+            "Continuous batching: schedule and admit requests at the per-step level, not the per-batch level — no more waiting on the slowest sequence",
+            "Together, they're why a single GPU can serve dramatically more concurrent users at the same latency budget",
+            "This is why vLLM, TensorRT-LLM, and most production serving stacks now implement some form of both"
+          ],
+          "symbol": "flag.checkered",
+          "table": null,
+          "id": "40eed775-ca84-4c19-97ab-646621a4da18"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What specific inefficiency does PagedAttention target?",
+            "options": [
+              "Slow matrix multiplication inside the attention mechanism",
+              "Memory wasted by reserving one contiguous, worst-case-sized KV cache block per request",
+              "The model's vocabulary being too large for the embedding table",
+              "Tokenizers being slower than the GPU can consume tokens"
+            ],
+            "correctIndex": 1,
+            "explanation": "Naive serving reserves a contiguous slab of memory sized for the worst-case sequence length, even when a request finishes much sooner. PagedAttention allocates small fixed-size blocks on demand instead, which is what actually eliminates the waste.",
+            "id": "7d713c8c-b8d5-4915-b667-6772fda60203"
+          },
+          {
+            "prompt": "What operating-system concept does PagedAttention borrow its design from?",
+            "options": [
+              "Process scheduling (round-robin CPU time slicing)",
+              "Virtual memory paging — mapping logical pages to scattered physical frames via a page table",
+              "File system journaling for crash recovery",
+              "Interrupt handling for I/O devices"
+            ],
+            "correctIndex": 1,
+            "explanation": "A block table maps each sequence's logical KV blocks to physical blocks that can live anywhere in GPU memory — the same indirection a page table provides between virtual and physical memory in an OS.",
+            "id": "2a896c29-809c-4918-9029-a329a17912a5"
+          },
+          {
+            "prompt": "Why does continuous batching improve throughput over static batching?",
+            "options": [
+              "It increases the model's batch size limit by compressing the weights",
+              "It lets a finished sequence's slot be reused by a new request immediately, instead of waiting for the entire batch to complete",
+              "It skips the attention computation for shorter sequences entirely",
+              "It converts the decoding process from autoregressive to fully parallel generation"
+            ],
+            "correctIndex": 1,
+            "explanation": "Static batching is bottlenecked by the longest sequence in the batch, leaving finished sequences' slots idle. Continuous batching schedules at the per-step level, so a freed slot (made cheap to reclaim by PagedAttention) is filled right away, keeping the GPU's effective batch size high.",
+            "id": "1ef13339-b544-4dfb-9d64-187c13a0c5ae"
+          }
+        ]
+      },
+      "references": [],
+      "id": "73d78679-0950-408a-af22-391e857964e1",
+      "publishedDate": "2026-12-18T18:35:21Z",
+      "heroImageURL": null
+    },
+    {
       "title": "Speculative Decoding: Guess Fast, Verify Once",
       "subtitle": "A small draft model proposes several tokens at once; the big model checks them all in a single parallel pass.",
       "category": "LLMs",
@@ -10899,210 +11099,6 @@
       ],
       "id": "657e0d90-33df-4386-8cb3-4d95dac71443",
       "publishedDate": "2026-12-12T12:38:52Z"
-    },
-    {
-      "title": "Context Engineering: Curating What an Agent Sees",
-      "subtitle": "Prompting is one line item in a much bigger token budget",
-      "category": "AI Agents",
-      "difficulty": "Advanced",
-      "postKind": "concept",
-      "tags": [
-        "context-engineering",
-        "ai-agents",
-        "llm",
-        "memory",
-        "prompt-engineering"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "memorychip.fill",
-      "summary": "Context engineering treats everything an LLM sees at inference time — system prompt, tools, retrieved data, message history — as a scarce, curated budget rather than a dumping ground. The techniques that make long-running agents reliable (just-in-time retrieval, compaction, structured notes, sub-agents) all work by keeping that budget small and high-signal.",
-      "slides": [
-        {
-          "id": "12526288-c713-44f0-9866-78dd36a2e0f2",
-          "kind": "cover",
-          "title": "A bigger context window didn't make your agent smarter",
-          "body": "Prompt engineering asks 'what should I tell the model?' Context engineering asks a bigger question: of everything that could go into this inference call — instructions, tools, history, retrieved data — what's the smallest set of tokens that makes the right behavior likely?",
-          "bullets": [],
-          "symbol": "memorychip.fill",
-          "table": null
-        },
-        {
-          "id": "e963a051-da5f-4eb6-82dc-a1da5a273d98",
-          "kind": "problem",
-          "title": "Attention is a budget, and it decays, not cliffs",
-          "body": null,
-          "bullets": [
-            "Transformers build pairwise relationships between every pair of tokens — n tokens means n² relationships competing for the model's attention",
-            "Models see far fewer long sequences during training than short ones, so very long contexts fall outside their best-trained range",
-            "Recall degrades gradually as a context window fills — 'context rot' — not with a sudden cliff, which makes it easy to miss until an agent quietly gets worse",
-            "Every token, including tool definitions and stale history, draws on the same finite budget — there's no free slot to stuff 'just in case' context into"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "5a23a2c0-abc5-46d8-867d-9405ee0432d4",
-          "kind": "concept",
-          "title": "Prompt engineering vs. context engineering",
-          "body": "Prompt engineering optimizes the words in a system prompt, largely as a one-time writing task. Context engineering treats the prompt as one component of a larger, constantly-changing state — tools, external data, message history, MCP connections — and re-curates it on every single turn.",
-          "bullets": [
-            "A system prompt should sit at the 'right altitude': not so rigid it hardcodes brittle if-else logic, not so vague the model has to guess what you mean",
-            "Start minimal, run it, add instructions only where you observe real failures — not speculative edge cases",
-            "A few diverse, canonical examples beat a long list of edge-case rules; examples are the 'pictures' worth a thousand words of instruction"
-          ],
-          "symbol": "gauge.medium",
-          "table": null
-        },
-        {
-          "id": "82370987-afc4-4543-81a7-68e017b705df",
-          "kind": "solution",
-          "title": "Load context just-in-time, not all at once",
-          "body": null,
-          "bullets": [
-            "Just-in-time retrieval: keep lightweight references — file paths, queries, links — and let the agent load full data with a tool call only when it's actually needed",
-            "Claude Code does this directly: instead of loading an entire log file into context, an agent runs 'head' or 'tail' over it and only pulls the slice it needs",
-            "Progressive disclosure: an agent discovers what's relevant by exploring (listing a folder, reading a filename, checking a timestamp) rather than having everything pre-loaded",
-            "Hybrid in practice: Claude Code preloads a small CLAUDE.md up front for speed, then explores everything else on demand — pure preloading doesn't scale, pure exploration is slow"
-          ],
-          "symbol": "magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "cc92fec2-2c29-44fa-8e06-03298ecd2708",
-          "kind": "solution",
-          "title": "For long-running tasks, context needs to survive resets",
-          "body": null,
-          "bullets": [
-            "Compaction: once a conversation nears its context limit, summarize it and continue in a fresh window — keep architectural decisions and open bugs, discard redundant tool output",
-            "Structured note-taking: the agent writes persistent notes outside the context window (a NOTES.md or to-do list) and reads them back later, surviving a full context reset",
-            "Sub-agent architecture: specialized sub-agents explore in their own clean context windows — each may churn through tens of thousands of tokens — and hand back a condensed summary of roughly 1,000–2,000 tokens to a coordinating lead agent",
-            "Anthropic reports multi-agent research setups built this way outperformed single-agent systems on complex research tasks, precisely because each sub-agent's mess stays local"
-          ],
-          "symbol": "note.text",
-          "table": null
-        },
-        {
-          "id": "f1341176-53b7-4dcf-a41a-5fa162047534",
-          "kind": "example",
-          "title": "Worked example: an agent that remembers across thousands of steps",
-          "body": "A Claude agent playing Pokémon has to operate far beyond any single context window. Rather than re-deriving its progress every reset, it kept external notes recording exactly where it stood — for instance 'for the last 1,234 steps' of play, with its Pikachu having gained 8 of a targeted 10 levels — so a fresh context window could pick up the plan instead of starting blind.",
-          "bullets": [
-            "The notes, not the conversation history, are the durable state — the context window is treated as disposable scratch space",
-            "This is the same pattern as compaction, just applied continuously instead of only at the moment a limit is hit"
-          ],
-          "symbol": "gamecontroller.fill",
-          "table": null
-        },
-        {
-          "id": "1aa59d26-43f5-43b9-b733-45a223838f44",
-          "kind": "comparison",
-          "title": "Three long-horizon tactics, three different jobs",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells.fill",
-          "table": {
-            "headers": [
-              "Tactic",
-              "Best for",
-              "Main risk"
-            ],
-            "rows": [
-              [
-                "Compaction",
-                "One long extended conversation",
-                "Over-aggressive summarizing drops a detail that mattered later"
-              ],
-              [
-                "Structured notes",
-                "Iterative work with clear milestones",
-                "Notes go stale if the agent doesn't re-read or update them"
-              ],
-              [
-                "Sub-agents",
-                "Parallel research / independent exploration",
-                "Coordination overhead; summaries can lose nuance from the sub-agent's raw findings"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "68a5087c-fbb8-434b-a5a8-8e3b7a9d9352",
-          "kind": "problem",
-          "title": "Where context engineering backfires",
-          "body": null,
-          "bullets": [
-            "Over-aggressive compaction: tune for recall first, precision second — losing one detail that resurfaces three turns later is worse than keeping some redundancy",
-            "Runtime exploration is slower than retrieving precomputed data, and only works if the tools and guidance around it are actually good",
-            "A bloated, overlapping toolset doesn't make an agent more capable — it makes every tool call ambiguous and harder to get right",
-            "'Just use a bigger context window' doesn't fix this: pollution, n² attention cost, and relevance decay are architectural, not a size limit you can out-spend"
-          ],
-          "symbol": "xmark.octagon.fill",
-          "table": null
-        },
-        {
-          "id": "b59ad264-5f54-4355-90ae-015fa0d24d19",
-          "kind": "takeaways",
-          "title": "Treat context like memory, not a mailbox",
-          "body": null,
-          "bullets": [
-            "Find the smallest set of high-signal tokens that makes the desired behavior likely — more context is not automatically better context",
-            "Prefer just-in-time retrieval over preloading everything; prefer a hybrid of both over either extreme",
-            "Match the long-horizon tactic to the task: compaction for one long thread, notes for milestone-based work, sub-agents for parallel exploration",
-            "Re-curate every turn — context engineering isn't a prompt you write once, it's a budget you manage continuously"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "847041a9-5ead-4f5b-98c0-db4172381f86",
-            "prompt": "What's the key difference between prompt engineering and context engineering?",
-            "options": [
-              "Context engineering only applies to multi-turn conversations",
-              "Prompt engineering writes instructions once; context engineering continuously curates the full token budget — tools, history, retrieved data — on every turn",
-              "They're the same technique with different names",
-              "Context engineering means always using the largest available context window"
-            ],
-            "correctIndex": 1,
-            "explanation": "Prompt engineering treats the system prompt as a writing task. Context engineering treats the prompt as just one part of a state that also includes tools, external data, and history, and re-curates that whole state each time new content is added — because the best configuration of context keeps changing as a task progresses."
-          },
-          {
-            "id": "1e4d281f-5d30-418b-9c28-0d10e7e4b718",
-            "prompt": "Why does performance degrade as an LLM's context window fills up, even if the window technically hasn't hit its limit?",
-            "options": [
-              "The API silently truncates old tokens at a fixed cutoff",
-              "Model weights change during a session",
-              "Attention is pairwise across all n tokens (n² relationships), and models have less training exposure to very long sequences, so recall degrades gradually — 'context rot'",
-              "Longer contexts always cost more money, which has no effect on model behavior"
-            ],
-            "correctIndex": 2,
-            "explanation": "Transformers compute relationships between every pair of tokens, so the attention cost and dilution grows with n². Combined with less training-time exposure to very long sequences, this produces a gradual decline in recall as context fills — not a hard cliff, which is what makes it easy to miss."
-          },
-          {
-            "id": "643dcb69-90a6-4681-b1e2-70afe59756b6",
-            "prompt": "An agent needs to run a long research task where several independent sub-questions can be explored in parallel. Which long-horizon context tactic fits best?",
-            "options": [
-              "Compaction, because the conversation will eventually get long",
-              "Sub-agent architecture, so each exploration happens in its own clean context window and only a condensed summary comes back",
-              "Structured note-taking, because milestones matter most here",
-              "Loading the full context window with every possible sub-question up front"
-            ],
-            "correctIndex": 1,
-            "explanation": "Sub-agents let each independent exploration churn through its own tokens in isolation — possibly tens of thousands of them — without polluting the lead agent's context, which only receives a condensed summary (roughly 1,000–2,000 tokens). That's specifically why multi-agent research setups built this way have outperformed single-agent systems on complex, parallelizable research tasks."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "5bd267c7-c7c9-43d5-b2ae-167aeb456445",
-          "title": "Effective context engineering for AI agents — Anthropic Engineering",
-          "url": "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
-        }
-      ],
-      "id": "cf5d8481-6a2e-4544-85a8-f8e2a751988c",
-      "publishedDate": "2026-12-12T06:38:00Z"
     }
   ]
 }
