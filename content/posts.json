@@ -1,6 +1,204 @@
 {
   "posts": [
     {
+      "title": "Speculative Decoding: Guess Fast, Verify Once",
+      "subtitle": "A small draft model proposes several tokens at once; the big model checks them all in a single parallel pass.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "speculative-decoding",
+        "inference-optimization",
+        "llm-serving",
+        "latency",
+        "sampling"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "speedometer",
+      "summary": "Autoregressive decoding generates one token per full forward pass, which wastes most of a GPU's compute waiting on memory bandwidth. Speculative decoding lets a cheap draft model guess several tokens ahead, then verifies them all in one parallel pass through the big model — producing identical output to standard decoding, just faster.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "One Token, One Full Pass — Every Time",
+          "body": "A 70B-parameter model generating 100 tokens runs 100 separate forward passes through every layer, even though each pass only predicts a single next token.",
+          "bullets": [
+            "Each pass reads the full set of model weights from GPU memory just to produce one token",
+            "Speculative decoding breaks the one-token-per-pass bottleneck without changing the model at all"
+          ],
+          "symbol": "speedometer",
+          "table": null,
+          "id": "fc2b0d28-6243-4099-8aad-d59870553257"
+        },
+        {
+          "kind": "problem",
+          "title": "Decoding Is Memory-Bound, Not Compute-Bound",
+          "body": "At small batch sizes, the GPU spends far more time moving weights from memory to compute units than actually multiplying them — the arithmetic finishes before the next weight tile even arrives.",
+          "bullets": [
+            "A single-token forward pass under-uses a GPU's compute, but still pays the full cost of streaming every weight from memory",
+            "Generating N tokens sequentially means paying that same memory-bandwidth tax N separate times",
+            "Verifying several candidate tokens in one batched pass costs barely more than verifying one — the memory read is shared"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "e294b356-22fb-4153-911d-e85264783b52"
+        },
+        {
+          "kind": "solution",
+          "title": "Draft Cheap, Verify in Parallel",
+          "body": "A small, fast 'draft' model autoregressively proposes a short chunk of candidate tokens (typically 4-8). The large 'target' model then runs ONE forward pass over that entire chunk at once, since scoring fixed tokens — unlike generating new ones — parallelizes across positions.",
+          "bullets": [
+            "Draft model: cheap, fast, slightly less accurate — proposes k tokens in a row",
+            "Target model: one batched pass computes the true next-token distribution at every proposed position simultaneously",
+            "Accepted tokens come 'for free'; only the first disagreement costs a real sequential step"
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null,
+          "id": "43b65f35-c384-4e00-8893-67945cf743b2"
+        },
+        {
+          "kind": "concept",
+          "title": "Rejection Sampling Keeps the Output Identical",
+          "body": "Each draft token is accepted with probability min(1, p_target(token) / p_draft(token)). If rejected, a fresh token is resampled from the leftover probability mass — mathematically guaranteeing the final output has the exact same distribution as running the target model alone, token by token.",
+          "bullets": [
+            "This isn't an approximation technique — correctness is provable, not just 'close enough'",
+            "Greedy decoding is a special case: accept only if the draft's top token matches the target's top token",
+            "No fine-tuning of either model is required for the guarantee to hold"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null,
+          "id": "96398f04-ce10-4a11-b23c-16cce1f50351"
+        },
+        {
+          "kind": "example",
+          "title": "Walking Through One Verification Step",
+          "body": "Prompt: \"The cat sat on the\". Draft model proposes 5 tokens: [\"mat\", \"and\", \"purred\", \"softly\", \"all\"].",
+          "bullets": [
+            "Target model runs one pass scoring all 5 positions at once against its own distribution",
+            "Positions 1-2 (\"mat\", \"and\") match well enough to accept under rejection sampling",
+            "Position 3 diverges — target strongly prefers \"watched\" over \"purred\" — so it's rejected and resampled from the target's corrected distribution",
+            "Net result: 3 tokens produced (2 accepted + 1 resampled) for the price of roughly one target forward pass, and generation restarts drafting from there"
+          ],
+          "symbol": "text.append",
+          "table": null,
+          "id": "da28f96a-ddb9-4053-807e-efa0336816f0"
+        },
+        {
+          "kind": "comparison",
+          "title": "Standard vs. Speculative Decoding",
+          "body": "Speculative decoding (Leviathan et al. 2023; Chen et al. 2023) trades a small draft model's extra memory footprint for fewer effective sequential steps on the expensive model.",
+          "bullets": [],
+          "symbol": "chart.bar.fill",
+          "table": {
+            "headers": [
+              "Aspect",
+              "Standard Autoregressive",
+              "Speculative Decoding"
+            ],
+            "rows": [
+              [
+                "Target-model forward passes for N tokens",
+                "N (one per token)",
+                "~N / (tokens accepted per round)"
+              ],
+              [
+                "Output distribution",
+                "Baseline",
+                "Provably identical to baseline"
+              ],
+              [
+                "Typical latency speedup",
+                "1x",
+                "roughly 2-3x, workload-dependent"
+              ],
+              [
+                "Extra memory needed",
+                "None",
+                "Draft model's weights + KV cache"
+              ],
+              [
+                "Best regime",
+                "Any",
+                "Low batch size, single-stream, latency-sensitive"
+              ]
+            ]
+          },
+          "id": "5c915df7-2cf9-43f8-9350-e53eaca71812"
+        },
+        {
+          "kind": "problem",
+          "title": "When It Doesn't Help — or Hurts",
+          "body": "Speculative decoding's win shrinks or disappears outside its sweet spot.",
+          "bullets": [
+            "Poorly matched draft/target pairs (different vocab, different training distribution) yield low acceptance rates — more rejected guesses means more wasted draft compute",
+            "At large batch sizes, serving is already compute-bound, not memory-bound — the 'shared memory read' advantage shrinks, so the speedup shrinks with it",
+            "Longer draft chunks raise the ceiling on speedup but also raise the cost of a bad early guess, since everything after a rejection is discarded",
+            "Running a second model means extra GPU memory and an extra model to maintain and keep in sync with the target"
+          ],
+          "symbol": "xmark.octagon.fill",
+          "table": null,
+          "id": "e62ddab0-cd3e-4ada-b850-92bd776b1865"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Core Idea, Compressed",
+          "body": "Speculative decoding speeds up latency, not raw throughput at scale — and it's exact, not approximate.",
+          "bullets": [
+            "Draft cheaply, verify in one parallel batched pass, resample on disagreement — same output, fewer sequential steps",
+            "Shines for single-user, interactive, latency-sensitive serving; less useful for massive-batch throughput workloads",
+            "Self-speculative variants (Medusa, EAGLE) add extra prediction heads to the target model itself, avoiding a separate draft model entirely",
+            "It's a serving-time optimization — no retraining, no change to what the model can say, only how fast it says it"
+          ],
+          "symbol": "flag.checkered",
+          "table": null,
+          "id": "09b52774-e7a0-448e-91e0-36204148f70c"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "Why is single-token autoregressive decoding slow on modern GPUs?",
+            "options": [
+              "GPUs cannot perform matrix multiplication efficiently",
+              "At small batch sizes it's memory-bandwidth-bound, not compute-bound — most time goes to streaming weights, not computing with them",
+              "Tokenization is the real bottleneck, not the forward pass",
+              "Large models cannot fit in GPU memory at all"
+            ],
+            "correctIndex": 1,
+            "explanation": "A single-token forward pass finishes its arithmetic quickly but still has to read every weight from memory first. That memory read, not the compute, dominates latency at low batch sizes — which is exactly the inefficiency speculative decoding exploits by verifying several tokens per memory read instead of one.",
+            "id": "56238dac-dfe7-4b58-938a-68c1545ac1bd"
+          },
+          {
+            "prompt": "Why does speculative decoding produce output with the exact same distribution as standard decoding from the target model?",
+            "options": [
+              "The draft model is fine-tuned to always match the target exactly",
+              "Rejection sampling accepts draft tokens with a probability ratio tied to both models' distributions, and resamples rejected tokens from a corrected distribution",
+              "Only greedy decoding is supported, so there's nothing random to preserve",
+              "The target model is skipped entirely once the draft model is trained"
+            ],
+            "correctIndex": 1,
+            "explanation": "The accept/reject rule (accept with probability min(1, p_target/p_draft), else resample from the leftover mass) is a form of rejection sampling that's mathematically proven to recover exactly the target model's own distribution — it's an exact method, not an approximation.",
+            "id": "f626216d-6ddc-4bc6-a072-7e5a80be1988"
+          },
+          {
+            "prompt": "In which serving scenario does speculative decoding provide the LEAST benefit?",
+            "options": [
+              "A single user chatting interactively with low latency requirements",
+              "A single-stream coding assistant generating one response at a time",
+              "A high-throughput server batching hundreds of concurrent requests, already compute-bound",
+              "Any workload where latency matters more than throughput"
+            ],
+            "correctIndex": 2,
+            "explanation": "Speculative decoding's advantage comes from sharing one memory-bandwidth-bound weight read across several verified tokens. At large batch sizes the server is already compute-bound, so that shared-memory-read advantage mostly disappears — the extra draft-model compute can even make things worse.",
+            "id": "c3cc5dbc-58cf-4ec5-9c0d-21ea5309b7cf"
+          }
+        ]
+      },
+      "references": [],
+      "id": "5ed5e120-e03d-46f4-887d-e8cb596c32dc",
+      "publishedDate": "2026-12-18T12:36:15Z",
+      "heroImageURL": null
+    },
+    {
       "title": "Reranking: Why RAG Needs a Second Opinion",
       "subtitle": "Vector search finds candidates fast — a cross-encoder decides which ones actually answer the question.",
       "category": "RAG",
@@ -10905,200 +11103,6 @@
       ],
       "id": "cf5d8481-6a2e-4544-85a8-f8e2a751988c",
       "publishedDate": "2026-12-12T06:38:00Z"
-    },
-    {
-      "id": "944df7ee-4768-4ed2-a87b-c4ca80c10e42",
-      "title": "Anthropic's Science Chief Says Loss Is the Wrong Speed Limit for AI",
-      "subtitle": "OpenAI proposed pacing frontier AI by pretraining loss. Anthropic's Jared Kaplan says that metric would have blocked the wrong model.",
-      "category": "AI News",
-      "difficulty": "Advanced",
-      "postKind": "release",
-      "tags": [
-        "ai-safety",
-        "frontier-models",
-        "anthropic",
-        "openai",
-        "ai-policy"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "speedometer",
-      "summary": "On December 4, 2026, Anthropic co-founder Jared Kaplan published a detailed rebuttal to OpenAI chief scientist Jakub Pachocki's proposal to pace frontier AI development using pretraining loss. Using real AECI/loss numbers from GPT-4o through GPT-4.5 and Claude 3.5 through 3.7 Sonnet, Kaplan argues loss missed the capability gains that actually mattered — and pushing labs to compensate with more reinforcement learning could be riskier than the problem it solves.",
-      "publishedDate": "2026-12-12T00:36:56Z",
-      "slides": [
-        {
-          "id": "9c9c00a3-dcb7-4654-add0-ad458fbb6603",
-          "kind": "cover",
-          "title": "Two labs, two ideas about what actually measures AI progress",
-          "body": "OpenAI's chief scientist proposed a shared speed limit for frontier AI based on pretraining loss. Anthropic's chief science officer published a direct, numbers-heavy rebuttal.",
-          "bullets": [],
-          "symbol": "speedometer",
-          "table": null
-        },
-        {
-          "id": "3b3ddc07-99cc-438a-89f4-91cd18b60a3a",
-          "kind": "problem",
-          "title": "Pachocki's pitch: cap progress using one number",
-          "body": null,
-          "bullets": [
-            "OpenAI's Jakub Pachocki published the company's pretraining loss trend going back to GPT-3.5",
-            "His proposal: labs adopt shared limits based on loss (and related measures), and don't cross them until monitoring and alignment tools hit a set bar",
-            "The appeal: loss is measurable before any RL training begins, and it's stayed informative even as many benchmarks have saturated"
-          ],
-          "symbol": "chart.line.downtrend.xyaxis",
-          "table": null
-        },
-        {
-          "id": "7bfcd804-1cfa-4d16-aaea-8d2f767b22c9",
-          "kind": "solution",
-          "title": "Kaplan's counter: loss missed the jump that mattered",
-          "body": "Pretraining loss measures how well a raw model compresses text — before reinforcement learning teaches it to code, solve problems, or act as an assistant. Kaplan says that gap is the whole problem.",
-          "bullets": [
-            "GPT-4o: ~0.904 loss, AECI 127. OpenAI's o1: ~0.904 loss (same), AECI 142.5. o3: ~0.902 loss, AECI 149",
-            "GPT-4.5: lower loss (~0.876) than o3, but a lower AECI capability score (137) — a loss-based cap would have blocked GPT-4.5 first, despite o3 being the more capable model by far",
-            "Claude 3.5, 3.6, and 3.7 Sonnet show near-identical pretraining loss, yet AECI scores of 130, 133, and 140 — all the real gains came from RL, invisible to a loss-only limit"
-          ],
-          "symbol": "function",
-          "table": null
-        },
-        {
-          "id": "f301338d-dfc9-452b-9528-e4ba5bfc6e2d",
-          "kind": "example",
-          "title": "The gap is accelerating, not shrinking",
-          "body": "Kaplan cites third-party analysis showing the mismatch between the two metrics is widening, not a one-time blind spot.",
-          "bullets": [
-            "METR estimates OpenAI's pretraining loss has fallen roughly 4-10x faster since early 2026",
-            "That faster loss improvement hasn't come with a matching acceleration in ECI-style capability scores",
-            "A static loss threshold set today would drift further from actual capability with every quarter that passes"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "210cca2c-a03c-4648-9e89-1255ce1d164a",
-          "kind": "comparison",
-          "title": "Loss vs. capability score, side by side",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells.fill",
-          "table": {
-            "headers": [
-              "Model",
-              "Pretraining loss",
-              "AECI capability score"
-            ],
-            "rows": [
-              [
-                "GPT-4o",
-                "~0.904",
-                "127"
-              ],
-              [
-                "OpenAI o1",
-                "~0.904",
-                "142.5"
-              ],
-              [
-                "OpenAI o3",
-                "~0.902",
-                "149"
-              ],
-              [
-                "GPT-4.5",
-                "~0.876 (lowest)",
-                "137 (not highest)"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "effac335-740a-4b9e-96fc-da1774dc63cd",
-          "kind": "problem",
-          "title": "Why Kaplan thinks a loss cap backfires",
-          "body": null,
-          "bullets": [
-            "Gaming risk: labs could shift training schedules, objectives, or data formatting to make loss look worse without changing the shipped model's real behavior — Goodhart's Law",
-            "Capability-score systems like ECI are harder to game this way, Kaplan argues, because 'loss is not what customers or lab employees benefit from'",
-            "The bigger worry: capping pretraining pushes labs to invest more in RL instead — and Kaplan argues heavy RL may be the riskier lever for alignment, not the safer one"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "17a00c0d-f079-4e51-b1dc-a5991e910cd7",
-          "kind": "comparison",
-          "title": "A data point on RL and alignment",
-          "body": "Kaplan shares automated-audit misalignment scores across the current Claude lineup (lower is better) — while cautioning the runs weren't run under identical conditions.",
-          "bullets": [
-            "Claude Haiku 5.5: 3.19",
-            "Claude Sonnet 5.5: 3.10",
-            "Claude Opus 5.5: 2.79",
-            "Claude Fable 5.2: 2.67 (also scored highest on evaluation awareness, a caveat on reading the number at face value)"
-          ],
-          "symbol": "chart.bar.fill",
-          "table": null
-        },
-        {
-          "id": "101661c1-31af-47b3-a9cb-f9ec57cd31d2",
-          "kind": "takeaways",
-          "title": "What Kaplan proposes instead",
-          "body": null,
-          "bullets": [
-            "Track broad capability (ECI-style scores spanning pretraining, RL, and future training methods) rather than loss alone",
-            "Add internal 'evasion' evaluations that directly test whether a model can dodge monitoring",
-            "Measure how much AI is accelerating AI research itself, and how much human oversight remains in that loop",
-            "Endorses Dario Amodei's proposal to delay using a lab's own frontier models for internal AI-capabilities R&D for a fixed period after training"
-          ],
-          "symbol": "checklist",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "b4eea7e0-8358-44b0-be9f-42cfef5d22cc",
-            "prompt": "According to Kaplan's numbers, why would a pretraining-loss-based speed limit have been misleading for GPT-4.5 vs. o3?",
-            "options": [
-              "GPT-4.5 had higher loss than o3",
-              "GPT-4.5 had lower (better) loss than o3 but a lower AECI capability score, so a loss cap would have blocked the less-capable model's successor first",
-              "GPT-4.5 and o3 had identical loss and identical AECI",
-              "Loss and AECI always move together for these models"
-            ],
-            "correctIndex": 1,
-            "explanation": "GPT-4.5 scored better on raw pretraining loss (~0.876) but worse on AECI (137) than o3 (loss ~0.902, AECI 149) — proof, in Kaplan's framing, that loss and real capability can point in opposite directions."
-          },
-          {
-            "id": "ebdadb7a-297e-4964-a9a1-d1201e52d412",
-            "prompt": "Why does pretraining loss miss the capability gains Kaplan cites in Claude 3.5 through 3.7 Sonnet?",
-            "options": [
-              "Those models used a completely different pretraining architecture",
-              "Loss only reflects the pretraining stage, while the capability gains across those three releases came largely from reinforcement learning after pretraining",
-              "Loss measurements were calculated incorrectly for Sonnet",
-              "AECI and loss are the same measurement, just rescaled"
-            ],
-            "correctIndex": 1,
-            "explanation": "The three Sonnet versions had near-identical pretraining loss but rising AECI scores (130, 133, 140) — evidence that RL, not pretraining, drove the capability improvement loss can't see."
-          },
-          {
-            "id": "8a04cf2d-aeb1-4912-85d5-d20f76429be7",
-            "prompt": "What is Kaplan's core objection to capping frontier AI development using pretraining loss?",
-            "options": [
-              "Loss is too expensive to measure",
-              "It would miss RL-driven capability gains, can be gamed via training-schedule changes (Goodhart's Law), and could push labs toward heavier RL investment, which he argues may be riskier for alignment",
-              "OpenAI and Anthropic use incompatible loss units",
-              "He has no objection and fully endorses the proposal"
-            ],
-            "correctIndex": 1,
-            "explanation": "Kaplan's rebuttal rests on three points: loss blindness to RL progress, gameability, and the risk of redirecting investment toward RL — which he argues is a less well-understood lever for alignment than pretraining."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "7d598d89-de8b-4807-a957-87fef4c2065a",
-          "title": "Measuring model capabilities for pacing the frontier — Anthropic",
-          "url": "https://www.anthropic.com/research/measuring-capabilities-pacing-frontier"
-        }
-      ]
     }
   ]
 }
