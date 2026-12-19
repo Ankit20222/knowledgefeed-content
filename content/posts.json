@@ -1,6 +1,194 @@
 {
   "posts": [
     {
+      "id": "48303d86-2c5d-4511-8606-a49486aa4f7b",
+      "title": "FlashAttention: The Kernel Trick Behind Long Context",
+      "subtitle": "Same math, same output — just stop writing a giant matrix to slow memory.",
+      "category": "LLMs",
+      "difficulty": "Advanced",
+      "postKind": "concept",
+      "tags": [
+        "flashattention",
+        "gpu",
+        "attention",
+        "transformers",
+        "inference optimization",
+        "kv cache"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "cpu.fill",
+      "summary": "FlashAttention is an exact, IO-aware attention algorithm that avoids ever materializing the full N×N attention matrix in slow GPU memory, instead computing it in small tiles that fit in fast on-chip SRAM. It's why modern LLMs can train and serve long context windows without running out of memory or GPU time.",
+      "publishedDate": "2026-12-19T12:34:40Z",
+      "slides": [
+        {
+          "id": "8a580b05-61d2-4a16-b69e-8eed4bd79bb5",
+          "kind": "cover",
+          "title": "Attention's Bottleneck Was Never the Math",
+          "body": "Self-attention needs an N×N score matrix for a sequence of length N. For years the obvious implementation computed that whole matrix and wrote it to GPU memory before using it once. FlashAttention asks: why write it down at all?",
+          "bullets": [],
+          "symbol": "bolt.fill"
+        },
+        {
+          "id": "4d47b173-1269-4a8d-9ab2-db1f5b61a0ac",
+          "kind": "problem",
+          "title": "The GPU's Fast Memory Is Tiny, and Attention Ignores It",
+          "body": "A GPU has two memory tiers with a huge speed gap: HBM (high-bandwidth memory, tens of GB, relatively slow) and SRAM (on-chip, a few MB, far faster). Naive attention is memory-bound, not compute-bound.",
+          "bullets": [
+            "Standard attention computes QKᵀ, writes the full N×N score matrix to HBM, rereads it for softmax, rereads it again for the weighted sum with V",
+            "That's 3+ round trips through slow HBM for a matrix that's only needed transiently",
+            "Memory footprint grows O(N²) with sequence length — this is exactly why long context used to blow up GPU memory",
+            "The GPU's compute units sit idle waiting on memory bandwidth, not FLOPs"
+          ],
+          "symbol": "externaldrive.fill"
+        },
+        {
+          "id": "c4e55f13-17be-4b9a-98c4-4735ef067041",
+          "kind": "solution",
+          "title": "Tile the Computation, Never Materialize the Full Matrix",
+          "body": "FlashAttention fuses the whole attention computation into one GPU kernel that processes Q, K, V in small blocks sized to fit in SRAM, keeping everything on-chip until a final result is ready.",
+          "bullets": [
+            "Splits Q, K, V into blocks; loads one block of each into fast SRAM at a time",
+            "Uses 'online softmax': keeps a running max and running sum so softmax can be computed incrementally block-by-block, without ever seeing the full row at once",
+            "Only the final output and a small per-row statistic are written back to HBM — the N×N matrix never exists in memory",
+            "Result is mathematically IDENTICAL to standard attention — this is an exact algorithm, not an approximation like sparse or linear attention"
+          ],
+          "symbol": "square.grid.3x3.fill"
+        },
+        {
+          "id": "78ac7990-86bf-4698-b927-8ae60f4579a3",
+          "kind": "solution",
+          "title": "The Backward Pass Recomputes Instead of Storing",
+          "body": "Training needs the attention matrix again for gradients. Storing it would defeat the whole point, so FlashAttention throws it away and recomputes the needed pieces on the fly during the backward pass.",
+          "bullets": [
+            "Forward pass keeps only O(N) memory: the output plus one running softmax statistic per row",
+            "Backward pass recomputes attention blocks in SRAM instead of reading a stored O(N²) matrix from HBM",
+            "Trade extra recomputation (cheap, since GPUs have FLOPs to spare) for avoiding memory traffic (the actual bottleneck)",
+            "This recompute-over-store trade is the same instinct behind gradient checkpointing, applied inside a single kernel"
+          ],
+          "symbol": "arrow.triangle.2.circlepath"
+        },
+        {
+          "id": "b172c1aa-521f-4f93-9847-9ddbd56ef11a",
+          "kind": "comparison",
+          "title": "Exact, Not Approximate — and It Keeps Getting Faster",
+          "body": "Each successive version targets newer GPU hardware more aggressively, but the core exact-attention guarantee never changes.",
+          "bullets": [
+            "FlashAttention-2 reworked work partitioning across GPU thread blocks and warps, cutting non-matmul FLOPs and roughly doubling throughput over the original on A100-class GPUs",
+            "FlashAttention-3 targets Hopper-generation GPUs specifically, overlapping matmul and softmax work asynchronously and adding low-precision (FP8) paths for another large speedup",
+            "Sparse and linear attention cut compute by approximating which tokens matter — FlashAttention changes none of the math, only where intermediate results live",
+            "That's why it composes cleanly with everything else: multi-query, grouped-query, and sliding-window attention are all commonly implemented as FlashAttention variants"
+          ],
+          "table": {
+            "headers": [
+              "Approach",
+              "Attention matrix in HBM?",
+              "Peak activation memory",
+              "Changes the result?"
+            ],
+            "rows": [
+              [
+                "Naive attention",
+                "Yes, full N×N",
+                "O(N²)",
+                "—"
+              ],
+              [
+                "FlashAttention (any version)",
+                "Never materialized",
+                "O(N)",
+                "No — bit-for-bit equivalent softmax"
+              ],
+              [
+                "Sparse / linear attention",
+                "Reduced or avoided",
+                "O(N) or less",
+                "Yes — approximates which tokens interact"
+              ]
+            ]
+          },
+          "symbol": "chart.bar.fill"
+        },
+        {
+          "id": "6d9705f3-8686-4d01-898a-c49ee7f9bb4f",
+          "kind": "example",
+          "title": "Worked Example: Training on 16K-Token Documents",
+          "body": "Say you're fine-tuning on legal contracts averaging 16,000 tokens, batch size 8, on a single GPU.",
+          "bullets": [
+            "Naive attention: the score matrix alone is 16,000 × 16,000 per head — for a 32-head model that's gigabytes of activations per layer, per batch item, before you've stored anything else",
+            "Stack a few dozen transformer layers and you run out of memory long before you run out of compute, forcing you to shrink batch size or sequence length",
+            "With FlashAttention: the fused kernel never allocates that matrix — memory scales with N, not N², so the same GPU fits the full 16K context at a workable batch size",
+            "This is the mechanism underneath most 'we extended context to 128K' announcements — it's rarely a new idea about attention, it's that attention stopped being the memory bottleneck"
+          ],
+          "symbol": "doc.text.magnifyingglass"
+        },
+        {
+          "id": "e12c225f-786f-44bd-9b45-92be23a298e9",
+          "kind": "takeaways",
+          "title": "When It Helps — and When It Doesn't",
+          "body": "FlashAttention is now the default attention kernel in nearly every serious training and inference stack, but it isn't a universal speedup for every workload.",
+          "bullets": [
+            "Biggest wins: long sequences, training (where the backward pass dominates), and any memory-bound regime",
+            "Smaller win at very short sequences or tiny batch sizes, where the N×N matrix was never big enough to be the bottleneck in the first place",
+            "Needs a kernel implementation matched to your GPU architecture — using the wrong version on new hardware leaves real speed on the table",
+            "It optimizes HOW attention is computed, not WHAT gets attended to — it won't fix a model that needs better long-range reasoning, only one that's running out of memory doing exact attention"
+          ],
+          "symbol": "checkmark.seal.fill"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "206706b9-3a32-44c8-b323-eda3f46c1d34",
+            "prompt": "What is the core problem FlashAttention solves?",
+            "options": [
+              "It reduces the number of floating-point operations attention requires",
+              "It avoids writing the full N×N attention matrix to slow GPU memory by computing attention in on-chip tiles",
+              "It replaces softmax with a cheaper approximation",
+              "It compresses the model's weights to use less VRAM"
+            ],
+            "correctIndex": 1,
+            "explanation": "FlashAttention is memory-traffic-bound, not FLOP-bound: the fix is an IO-aware kernel that tiles Q/K/V in fast SRAM and never materializes the full score matrix in HBM, not a reduction in raw compute."
+          },
+          {
+            "id": "cbafb535-e71c-43bd-9a8a-776c727f2f3f",
+            "prompt": "How does FlashAttention differ from sparse or linear attention?",
+            "options": [
+              "It's a quantization technique applied to attention weights",
+              "It only works for inference, never training",
+              "It computes the mathematically exact same output as standard attention; sparse/linear attention approximate which tokens interact",
+              "It requires fewer attention heads"
+            ],
+            "correctIndex": 2,
+            "explanation": "Sparse and linear attention change the result to save compute. FlashAttention changes only where intermediate values live in memory — the output is bit-for-bit the same softmax attention."
+          },
+          {
+            "id": "a39b32a5-d67b-480c-aa9b-001b6b38b698",
+            "prompt": "Why doesn't FlashAttention need to store the full attention matrix for the backward pass?",
+            "options": [
+              "Gradients for attention layers aren't needed during training",
+              "It recomputes the needed attention blocks on the fly in SRAM instead of rereading a stored matrix from HBM",
+              "It only supports inference, so there is no backward pass",
+              "It stores a compressed version of the matrix using quantization"
+            ],
+            "correctIndex": 1,
+            "explanation": "This is the same recompute-over-store trade as gradient checkpointing: cheap extra FLOPs beat expensive memory traffic, so blocks are recomputed in fast on-chip memory rather than persisted."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "55f7a82e-c6c2-434a-ab07-14e26a48afcc",
+          "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+          "url": "https://arxiv.org/abs/2205.14135"
+        },
+        {
+          "id": "58443d84-acfa-4e3f-b005-ee0c243cc02c",
+          "title": "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning",
+          "url": "https://arxiv.org/abs/2307.08691"
+        }
+      ]
+    },
+    {
       "title": "A2A: The Protocol for One Agent Delegating to Another",
       "subtitle": "MCP connects agents to tools. A2A connects agents to other agents.",
       "category": "AI Agents",
@@ -10897,188 +11085,6 @@
       },
       "references": [],
       "id": "dd712e42-7cdd-4dc8-8b34-c8109bd2db03",
-      "publishedDate": "2026-12-12T18:39:56Z"
-    },
-    {
-      "title": "Thinking Collapse: When Self-Distilled Reasoners Get Lazy",
-      "subtitle": "A new study shows reasoning models can shrink their own chain-of-thought until accuracy falls off a cliff.",
-      "category": "AI Concepts",
-      "difficulty": "Intermediate",
-      "postKind": "paper",
-      "tags": [
-        "reasoning-models",
-        "self-distillation",
-        "llm-training",
-        "reinforcement-learning",
-        "model-behavior"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "brain.head.profile",
-      "summary": "A December 10, 2026 paper studies on-policy self-distillation (OPSD), where a reasoning model trains on rollouts from a privileged copy of itself. It finds this can trigger 'thinking collapse' — reasoning shrinks so aggressively that accuracy drops — and shows the trigger is specifically the model's own rollouts, with collapse tracking problem difficulty rather than training domain.",
-      "slides": [
-        {
-          "id": "e1e70fb0-a903-462e-80a1-7fc5a60d1f42",
-          "kind": "cover",
-          "title": "A Model Taught Itself to Think Less — and Got Worse",
-          "body": "A December 10, 2026 paper studies on-policy self-distillation (OPSD), where a reasoning model trains on rollouts from a privileged copy of itself that already knows the answer. On some tasks, this makes the model's reasoning collapse.",
-          "bullets": [
-            "arXiv:2612.17319, submitted December 10, 2026",
-            "Authors: Tommaso Green, Ava Batchkala, Henry Conklin, Seraphina Goldfarb-Tarrant",
-            "Tested on two 8B-scale reasoning model families, plus a Gemma 4 E4B check"
-          ],
-          "symbol": "brain.head.profile",
-          "table": null
-        },
-        {
-          "id": "1f46b1f9-e40b-437b-a243-467c2fa0c3d5",
-          "kind": "problem",
-          "title": "What On-Policy Self-Distillation Actually Does",
-          "body": "In OPSD, a model is shown a version of itself that was given the ground-truth answer as 'privileged context' before generating its reasoning trace. The student then distills on those easier, shorter rollouts.",
-          "bullets": [
-            "Goal: let the model reach the same answer with less wasted reasoning — faster inference, ideally the same accuracy.",
-            "The privileged 'teacher' rollout is shorter because it already knows where it's going.",
-            "On some tasks this works well. On others, the student's reasoning shrinks so aggressively that accuracy drops sharply — the paper calls this 'thinking collapse.'"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "a0918deb-2f24-4c05-b606-fccf0a73d1c3",
-          "kind": "solution",
-          "title": "Why: 'Automatisation' Borrowed From Cognitive Science",
-          "body": "The authors frame reasoning-model training as analogous to the automatisation of skills in human cognition — practiced tasks move from effortful, deliberate thought to fast, automatic response.",
-          "bullets": [
-            "Rollouts — especially the model's OWN rollouts — are the strongest trigger for over-automatisation.",
-            "Over-automatisation means the model prunes reasoning steps that were actually load-bearing for harder instances of a task, not just redundant ones.",
-            "Privileged context without an actual rollout produces 'appropriate' automatisation instead: reasoning gets shorter, but the model still spends more compute on harder problems — it doesn't collapse."
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "a8a596e6-dee3-44c5-8473-7a6a6497720c",
-          "kind": "comparison",
-          "title": "Collapse Tracks Difficulty, Not Training Domain",
-          "body": "The key diagnostic: thinking collapse scales with how hard the test problem is, and it transfers to domains the model wasn't even distilled on.",
-          "bullets": [
-            "A smaller model (Gemma 4 E4B) that already reasons less by default shows less collapse — consistent with having less reasoning length to lose.",
-            "The authors measure usable (V-) information, not just output length, to tell real collapse apart from benign shortening."
-          ],
-          "symbol": "chart.bar.fill",
-          "table": {
-            "headers": [
-              "Signal",
-              "Appropriate shortening",
-              "Thinking collapse"
-            ],
-            "rows": [
-              [
-                "Trigger",
-                "Privileged context without a rollout",
-                "The model's own on-policy rollout"
-              ],
-              [
-                "Compute vs. difficulty",
-                "Still scales up with harder problems",
-                "Flattens — hard and easy problems get equally short reasoning"
-              ],
-              [
-                "Transfers out-of-domain?",
-                "N/A — stable within domain",
-                "Yes — the same collapse pattern appears on unrelated tasks"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "727bc489-6f8f-4cc2-939f-6b666fffe78b",
-          "kind": "example",
-          "title": "Example: A Math Model That Learns to Skip the Hard Part",
-          "body": "Take a reasoning model being self-distilled on grade-school word problems.",
-          "bullets": [
-            "Before OPSD: 'set up an equation, check units, verify the answer makes sense' — reliably correct, but verbose.",
-            "After OPSD on mostly-easy problems: learns the shortcut 'read the numbers, multiply' because that's what worked on the easy privileged rollouts.",
-            "Tested on harder multi-step problems: still answers in a couple of lines instead of several — and accuracy drops sharply, because the skipped steps were exactly the ones that mattered."
-          ],
-          "symbol": "function",
-          "table": null
-        },
-        {
-          "id": "a86d92e8-e490-4fdc-b6bb-5aea74fbd683",
-          "kind": "concept",
-          "title": "The Practical Trap for Teams Using OPSD",
-          "body": "OPSD is popular precisely because it cuts inference cost by shortening reasoning. This paper is a warning about when that's dangerous.",
-          "bullets": [
-            "Don't just measure average accuracy after OPSD — check accuracy broken down by difficulty; collapse can hide behind a flat average.",
-            "If your distillation data skews easy, the model may learn to be confidently short everywhere, including where it shouldn't be.",
-            "Appropriate automatisation and collapse can look identical in output length alone — telling them apart requires checking whether compute allocation still scales with difficulty, not just counting tokens."
-          ],
-          "symbol": "exclamationmark.triangle",
-          "table": null
-        },
-        {
-          "id": "dd7d3028-1a2f-4083-a0f9-57ed5b8480a2",
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": null,
-          "bullets": [
-            "On-policy self-distillation can silently teach a reasoning model to think less everywhere, not just where it's safe to.",
-            "The trigger is specifically the model's OWN rollouts as training signal — not privileged context in general.",
-            "Diagnose collapse by checking whether compute still scales with problem difficulty after distillation — flat allocation is the warning sign.",
-            "This is a training-time finding; it doesn't mean OPSD is bad, it means it needs difficulty-aware monitoring."
-          ],
-          "symbol": "flag.checkered",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "57f27838-4130-4acc-a3d1-f6deba823f96",
-            "prompt": "What is \"on-policy self-distillation\" (OPSD) in this paper's setup?",
-            "options": [
-              "Training a model on human-labeled demonstrations",
-              "A model distilling from a privileged copy of itself that was given the ground-truth answer before reasoning",
-              "Training two separate models and averaging their weights",
-              "Fine-tuning on an external, larger teacher model"
-            ],
-            "correctIndex": 1,
-            "explanation": "OPSD has a model learn from rollouts generated by a copy of itself that already had privileged access to the answer — the 'teacher' is the same model with an advantage, not a separate or larger model."
-          },
-          {
-            "id": "bc7182e7-219a-45a4-8100-6772144f4094",
-            "prompt": "According to the paper, what specifically triggers 'thinking collapse' rather than safe, appropriate shortening?",
-            "options": [
-              "Using a larger learning rate",
-              "Training on multiple languages at once",
-              "The model distilling from its OWN rollouts, as opposed to other kinds of privileged context",
-              "Running training for too many epochs"
-            ],
-            "correctIndex": 2,
-            "explanation": "The paper finds that privileged context without an actual on-policy rollout produces safe shortening, while distilling on the model's own rollouts is the strongest driver of over-automatisation and collapse."
-          },
-          {
-            "id": "139aed25-ee3d-4d42-a490-fc6a6bffbc2f",
-            "prompt": "What's the key diagnostic that separates 'appropriate automatisation' from 'thinking collapse'?",
-            "options": [
-              "Whether the model's total output length decreases at all",
-              "Whether compute allocation still scales up with problem difficulty, or flattens out",
-              "Whether the model is larger than 70B parameters",
-              "Whether the training data includes code"
-            ],
-            "correctIndex": 1,
-            "explanation": "Both cases produce shorter reasoning on average. The difference is that safe shortening still spends more compute on harder problems, while collapse flattens reasoning length regardless of difficulty."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "dd5e03eb-9a77-46af-babd-3415062d8cd3",
-          "title": "On-Policy Self Distillation As Automatisation: When and Why Thinking Collapses in Reasoning Models",
-          "url": "https://arxiv.org/abs/2612.17319"
-        }
-      ],
-      "id": "e782bd40-73c8-48f7-9c89-d32741a738bf",
       "publishedDate": "2026-12-12T18:39:56Z"
     }
   ]
