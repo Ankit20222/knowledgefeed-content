@@ -1,6 +1,202 @@
 {
   "posts": [
     {
+      "id": "d22b6a3e-ba68-497f-8471-b1d68bc1933f",
+      "title": "LoRA: Fine-Tune a 70B Model by Training 1% of It",
+      "subtitle": "Freeze the giant weight matrix, train two tiny ones next to it, and get nearly the same result for a fraction of the memory.",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "lora",
+        "fine-tuning",
+        "peft",
+        "llms",
+        "quantization"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "wand.and.stars",
+      "summary": "LoRA (Low-Rank Adaptation) fine-tunes huge models by freezing the original weights and training a pair of small low-rank matrices that get added to them. Instead of updating all of a 4096×4096 weight matrix, you might train two matrices of rank 8 — cutting trainable parameters for that layer by over 250x. The original paper reports 10,000x fewer trainable parameters and 3x less GPU memory than full fine-tuning on GPT-3 175B, with no loss in quality.",
+      "slides": [
+        {
+          "id": "eb90496e-2186-4e83-a890-95b2c39af436",
+          "kind": "cover",
+          "title": "Full Fine-Tuning Doesn't Scale — LoRA Is How Most People Actually Fine-Tune Now",
+          "body": "LoRA (Hu et al., 2021) freezes a model's original weights and trains a small 'patch' matrix instead, making fine-tuning cheap enough to run on a single consumer GPU.",
+          "bullets": [
+            "Core trick: decompose the weight update ΔW into two skinny matrices, B×A, instead of one giant dense matrix",
+            "The original weight matrix W never changes during training — only B and A do"
+          ],
+          "symbol": "wand.and.stars",
+          "table": null
+        },
+        {
+          "id": "6daab9e4-d90f-47b0-b9cf-308c92677730",
+          "kind": "problem",
+          "title": "Why Full Fine-Tuning Gets Painful Fast",
+          "body": "Full fine-tuning updates every parameter, and Adam-style optimizers need extra memory per parameter just to track the update.",
+          "bullets": [
+            "A 7B-parameter model in fp16 is ~14GB of weights alone — but Adam optimizer states (momentum + variance) roughly double or triple that just to train it",
+            "Fine-tune the same base model for 20 different customers with full fine-tuning, and you store 20 separate ~14GB checkpoints",
+            "Every new task means re-touching the entire weight matrix, even though the 'direction' of a fine-tuning update is usually far simpler than the matrix itself"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null
+        },
+        {
+          "id": "d39c0943-72c7-4052-a04b-6e79ef22db3f",
+          "kind": "solution",
+          "title": "The Mechanism: Low-Rank Decomposition of the Update",
+          "body": "LoRA assumes the weight update ΔW needed for a new task has low 'intrinsic rank' — it doesn't need full-rank freedom to be effective.",
+          "bullets": [
+            "For a weight matrix W of size d×k, LoRA adds ΔW = B·A, where B is d×r and A is r×k, with rank r chosen small (commonly 4-64)",
+            "Trainable parameter count becomes r×(d+k) instead of d×k — for d=k=4096 and r=8, that's ~65K trainable values instead of ~16.8M for that one matrix, a ~256x reduction",
+            "At inference, B·A can be merged directly into W (W' = W + B·A), so there's zero added latency once merged",
+            "A is initialized with small random values and B is initialized to zero, so training starts from the exact behavior of the original model"
+          ],
+          "symbol": "arrow.triangle.branch",
+          "table": null
+        },
+        {
+          "id": "c9ac2e80-85b0-4817-995a-531a34fd7270",
+          "kind": "example",
+          "title": "Worked Example: Adapting One Base Model for Many Customers",
+          "body": "Say you're fine-tuning a 7B model's attention projections for 50 different customer support teams, each with their own tone and product knowledge.",
+          "bullets": [
+            "With rank r=8 applied only to the query/value projection matrices, trainable parameters land around 0.06-0.1% of the 7B total",
+            "That drops training memory enough to fit on a single 24GB consumer GPU instead of a multi-GPU cluster",
+            "Each customer's adapter checkpoint is a few megabytes, not ~14GB — you store and hot-swap 50 tiny adapter files against one shared base model instead of 50 full copies"
+          ],
+          "symbol": "person.3.fill",
+          "table": null
+        },
+        {
+          "id": "1130eac5-030f-460c-8e8a-c12c1bb8e3d2",
+          "kind": "comparison",
+          "title": "LoRA vs. Full Fine-Tuning vs. Prompt Tuning",
+          "body": null,
+          "bullets": [],
+          "symbol": null,
+          "table": {
+            "headers": [
+              "Approach",
+              "Trainable params",
+              "Inference overhead",
+              "Typical quality vs. full FT"
+            ],
+            "rows": [
+              [
+                "Full fine-tuning",
+                "100%",
+                "None",
+                "Baseline"
+              ],
+              [
+                "LoRA (rank 4-64)",
+                "~0.01%-1%",
+                "None once merged",
+                "Matches or exceeds on benchmarks reported in the original paper (RoBERTa, GPT-2, GPT-3)"
+              ],
+              [
+                "Prompt/prefix tuning",
+                "<0.01%",
+                "Extra tokens processed every call",
+                "Often trails full fine-tuning on harder tasks"
+              ]
+            ]
+          }
+        },
+        {
+          "id": "ac036e76-f748-40c8-805e-8edd87401ad9",
+          "kind": "concept",
+          "title": "QLoRA and Merging: The Two Follow-Ons Worth Knowing",
+          "body": "Two extensions explain most of how LoRA is actually used in practice today.",
+          "bullets": [
+            "QLoRA: quantize the frozen base model to 4-bit precision, then train LoRA adapters in higher precision on top — this is what lets a 65B model be fine-tuned on a single 48GB GPU",
+            "Merged vs. unmerged: merge B·A into W for zero-overhead single-task serving, or keep adapters separate and swap them per-request when serving many tasks from one base model",
+            "Which layers matter: the original paper found applying LoRA to attention query and value projections alone captured most of the benefit, cheaper than adapting every matrix"
+          ],
+          "symbol": "memorychip.fill",
+          "table": null
+        },
+        {
+          "id": "183f2f51-dc6b-41e1-9787-a973130d45ab",
+          "kind": "problem",
+          "title": "When LoRA Is the Wrong Tool",
+          "body": "Low-rank updates work well for adapting style, format, and narrow task behavior — they're not a free substitute for full fine-tuning.",
+          "bullets": [
+            "Injecting large amounts of new factual knowledge or teaching a genuinely new language tends to need higher rank or full fine-tuning — a low-rank update may not have enough capacity",
+            "Picking rank r too low can visibly cap quality on harder tasks; picking it too high erodes the memory savings that justified using LoRA at all",
+            "If you need maximum raw quality and have the compute budget, full fine-tuning is still the ceiling LoRA is approximating, not exceeding, in most reported settings"
+          ],
+          "symbol": "exclamationmark.octagon.fill",
+          "table": null
+        },
+        {
+          "id": "dbcadef4-2d90-49c4-a467-558f30dec81f",
+          "kind": "takeaways",
+          "title": "Why This Matters",
+          "body": null,
+          "bullets": [
+            "LoRA turned fine-tuning from a multi-GPU, full-checkpoint-per-task exercise into something that fits on one consumer GPU with megabyte-sized checkpoints",
+            "The trick generalizes: anywhere you're updating a big dense matrix, ask whether the *useful* update actually needs full rank",
+            "Combined with 4-bit quantization (QLoRA), it's the default way most teams customize open-weight models today",
+            "Match the rank to the task: narrow style/format adaptation can use small ranks; bigger behavioral or knowledge shifts need more capacity than low-rank alone provides"
+          ],
+          "symbol": "flag.checkered",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "id": "27cf1bd0-5ffc-4a15-9771-223b8c5593d8",
+            "prompt": "What does LoRA actually train, and what stays frozen?",
+            "options": [
+              "It trains the full weight matrix W and freezes the bias terms",
+              "It freezes the original weight matrix W and trains two small low-rank matrices, B and A, whose product approximates the needed update",
+              "It freezes everything and only trains the embedding layer",
+              "It retrains the entire model from scratch with a smaller learning rate"
+            ],
+            "correctIndex": 1,
+            "explanation": "LoRA keeps the pretrained weight matrix W frozen entirely and introduces a low-rank update ΔW = B·A as the only trainable parameters, dramatically shrinking the number of values that need gradients and optimizer states."
+          },
+          {
+            "id": "e712ff51-f504-48b8-b016-29a68d03b7b8",
+            "prompt": "Why can a low-rank matrix pair often match full fine-tuning quality despite having far fewer parameters?",
+            "options": [
+              "Because low-rank matrices always have more representational power than full matrices",
+              "Because the weight update needed for adapting to a new task is assumed to have low 'intrinsic rank' — it doesn't need full-rank freedom to be effective",
+              "Because full fine-tuning is actually a special case of LoRA with rank zero",
+              "Because LoRA secretly updates all of W anyway during training"
+            ],
+            "correctIndex": 1,
+            "explanation": "LoRA's core assumption, borne out empirically in the original paper, is that the useful task-specific update lives in a low-dimensional subspace — so a rank-r approximation can capture most of the benefit full fine-tuning would provide."
+          },
+          {
+            "id": "afe9b0a1-2f17-412f-9673-d27796d17ba1",
+            "prompt": "In which scenario is LoRA likely to underperform full fine-tuning?",
+            "options": [
+              "Adapting a model's tone for customer support replies",
+              "Teaching the model a genuinely new language or injecting a large volume of new factual knowledge",
+              "Running inference after merging the adapter into the base weights",
+              "Serving many small adapters from a single shared base model"
+            ],
+            "correctIndex": 1,
+            "explanation": "Large knowledge or capability shifts often need more representational capacity than a low-rank update provides. LoRA shines at narrower style, tone, or task adaptations, not at injecting large amounts of new knowledge."
+          }
+        ]
+      },
+      "references": [
+        {
+          "id": "448b4d71-0d0b-4e74-8d48-7a58cd224da5",
+          "title": "LoRA: Low-Rank Adaptation of Large Language Models (Hu et al., 2021)",
+          "url": "https://arxiv.org/abs/2106.09685"
+        }
+      ],
+      "publishedDate": "2026-12-20T06:36:22Z"
+    },
+    {
       "id": "a5a684e6-dd96-4188-a928-0123b1daf40d",
       "title": "Ai2's Next Olmo: An Open MoE Built for TPUs, Not Ported",
       "subtitle": "72.6B params, 4.1B active, and 3x the chip utilization — still just a preview.",
@@ -10856,215 +11052,6 @@
       ],
       "publishedDate": "2026-12-13T12:35:36Z",
       "heroImageURL": null
-    },
-    {
-      "title": "Claude Solved Two Open Problems in Black Hole Physics",
-      "subtitle": "Parallel Claude agents finished a stalled 2003 calculation and found an exact bound nobody had proven.",
-      "category": "AI Innovations",
-      "difficulty": "Advanced",
-      "postKind": "paper",
-      "tags": [
-        "ai-for-science",
-        "theoretical-physics",
-        "multi-agent",
-        "claude",
-        "formal-verification"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "atom",
-      "summary": "Anthropic researcher Hongbin Chen asked Claude Fable 5.2 to list open problems in theoretical physics; Claude picked 22, then background agents spent six weeks on two of them. One extended an incomplete 2003 string-theory calculation to show a black hole phase transition stays abrupt; the other found an exact, previously-unproven bound on the lightest possible black hole mass in 3D quantum gravity. Independent agents, a physicist, and a Lean formal proof all checked the results before Claude wrote up the papers itself.",
-      "slides": [
-        {
-          "id": "288ee743-91e8-4fae-9e41-11740e7f9dd3",
-          "kind": "cover",
-          "title": "An AI That Picked Its Own Physics Problems",
-          "body": "Published November 17, 2026. Anthropic researcher Hongbin Chen simply asked Claude Fable 5.2 to list open problems in theoretical physics.",
-          "bullets": [
-            "Claude proposed 22 candidate open problems unprompted",
-            "Separate background agents worked two of them for about six weeks",
-            "Claude wrote both resulting papers itself, with minimal guidance"
-          ],
-          "symbol": "atom",
-          "table": null
-        },
-        {
-          "id": "f554ff6c-a309-43c3-adfd-a4fe380b389e",
-          "kind": "problem",
-          "title": "Two Problems That Had Stalled for Decades",
-          "body": "Both were real, unresolved gaps in the literature — not textbook exercises.",
-          "bullets": [
-            "Hawking-Page transition: Hawking & Page (1983) proved it's abrupt in one regime; a 2003 calculation meant to settle the weak-coupling case (Aharony et al.) was never finished",
-            "Modular bootstrap: find the tightest possible ceiling on the mass of the lightest black hole in 3D quantum gravity — written as M₁ ≤ c/Λ",
-            "Best prior bound on Λ was 8.5 (Hartman, Mazáč & Rastelli), with numerics hinting at ~9.1 and no exact value proven"
-          ],
-          "symbol": "questionmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "34b3cce6-2dd6-4173-ae6f-6dfa1014cfea",
-          "kind": "solution",
-          "title": "Finish the Calculation, Don't Just Guess the Answer",
-          "body": "For the Hawking-Page problem, Claude's agents picked up the unfinished 2003 calculation and carried it through — brute-force diagram-by-diagram, not a shortcut.",
-          "bullets": [
-            "The target calculation was a 3-loop computation involving thousands of Feynman-style diagrams",
-            "It's more than 10x larger than a related theory's version that had been completed back in 2005",
-            "Result: the Hawking-Page transition stays abrupt at weak coupling too, and the paper argues it likely stays abrupt across intermediate coupling as well"
-          ],
-          "symbol": "function",
-          "table": null
-        },
-        {
-          "id": "b44b974e-4fe8-4f6f-82fd-3636eb326ece",
-          "kind": "architecture",
-          "title": "How the Bootstrap Problem Actually Got Solved",
-          "body": "61 earlier parallel attempts at the modular bootstrap problem had failed outright before this approach worked.",
-          "bullets": [
-            "Claude spotted a pattern in existing numerical results and reached for a spectral curve — a tool nobody had applied to this problem before",
-            "Multiple Claude agents split up the calculation and cross-checked each other's work",
-            "Two of those agents, working independently, converged on the exact same bootstrap answer",
-            "A separate agent sanity-checked itself by reproducing a recent sphere-packing proof originally due to an OpenAI model"
-          ],
-          "symbol": "point.3.connected.trianglepath.dotted",
-          "table": null
-        },
-        {
-          "id": "c78333c1-fdef-4dd5-ae01-0b6c11ad77d0",
-          "kind": "comparison",
-          "title": "The New Bound Beats Every Prior Estimate",
-          "body": "Claude's agents didn't just tighten the known bound — they found its exact value and proved it's optimal for this method.",
-          "bullets": [],
-          "symbol": null,
-          "table": {
-            "headers": [
-              "Source",
-              "Bound on Λ (M₁ ≤ c/Λ)",
-              "Status"
-            ],
-            "rows": [
-              [
-                "Hellerman (2009)",
-                "Λ = 6",
-                "Early bound"
-              ],
-              [
-                "Numerical bootstrap",
-                "Λ ≈ 9.1 (estimate)",
-                "Suggestive, not proven"
-              ],
-              [
-                "Hartman, Mazáč & Rastelli",
-                "Λ = 8.5",
-                "Proven lower bound"
-              ],
-              [
-                "Claude's agents (2026)",
-                "Λ ≈ 9.1266 (exact)",
-                "Proven optimal for this method"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "0fdd63a0-70cf-43f3-ae9c-49a90efac7e9",
-          "kind": "example",
-          "title": "What 'Optimal for This Method' Actually Means",
-          "body": "The exact value doesn't mean the problem is fully closed — it means Claude's agents proved this particular technique can't be pushed any further.",
-          "bullets": [
-            "The modular-bootstrap method, run this way, cannot reach c/12 — the point where black holes are believed to first appear",
-            "So Λ ≈ 9.1266 is the sharpest bound this specific method can ever give, not necessarily the true physical ceiling",
-            "Closing the remaining gap between 9.1266 and 12 would need a genuinely different technique, likely one that accounts for black hole spin"
-          ],
-          "symbol": "chart.xyaxis.line",
-          "table": null
-        },
-        {
-          "id": "6c6cf3be-e287-46ca-8373-a61793db683b",
-          "kind": "concept",
-          "title": "Why You Shouldn't Just Trust the Output",
-          "body": "Anthropic layered three independent checks on top of each other precisely because AI-generated proofs can contain subtle, confident-sounding errors.",
-          "bullets": [
-            "Redundancy: two agents reached the bootstrap result independently before anyone treated it as solid",
-            "Human review: a physicist checked the main results, and a separate physicist independently ran the Hawking-Page problem through Claude too",
-            "Formal verification: the results were machine-checked in the Lean proof assistant in September 2026",
-            "Even with all three checks, Claude — not a named human author — wrote the final papers, which is itself a new kind of attribution problem"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "0d30bc75-26c0-46cb-a308-669438029a15",
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": "This isn't a chatbot answering a physics trivia question — it's a multi-agent pipeline finishing real, previously-stuck research.",
-          "bullets": [
-            "A 6-week background multi-agent run finished a calculation stalled since 2003 and found an exact bound no one had proven",
-            "The win came from parallelism and cross-checking, not a single lucky guess — 61 prior attempts at the bootstrap problem had failed",
-            "An exact bound from one method isn't the final answer — it just means that method is maxed out",
-            "Independent agents + human review + Lean formal verification is the emerging template for trusting AI-generated math"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "2d2945ba-aa66-49fe-ae33-226ad04a8428",
-            "prompt": "What did Claude's agents actually establish about the Hawking-Page transition?",
-            "options": [
-              "That black holes don't actually exist",
-              "That the transition stays abrupt at weak coupling, by finishing a 3-loop calculation left incomplete since 2003",
-              "That Hawking and Page's original 1983 result was wrong",
-              "A faster numerical simulation method, with no new physics result"
-            ],
-            "correctIndex": 1,
-            "explanation": "The agents picked up an unfinished 2003 calculation (over 10x larger than a related theory's completed version) and carried it through to show the transition remains abrupt, extending Hawking & Page's 1983 result into a new regime."
-          },
-          {
-            "id": "cb4a1e8f-14cd-4e8e-b279-3684dce42690",
-            "prompt": "What does the proven bound Λ ≈ 9.1266 actually constrain?",
-            "options": [
-              "The total mass of the observable universe",
-              "An upper limit on the mass of the lightest possible black hole in 3D quantum gravity (M₁ ≤ c/Λ)",
-              "The number of Claude agents needed to run the proof",
-              "The temperature at which a black hole evaporates"
-            ],
-            "correctIndex": 1,
-            "explanation": "The modular bootstrap problem asks how heavy the lightest black hole can be; Claude's agents proved the exact value of Λ in the ceiling M₁ ≤ c/Λ, improving on the best prior proven bound of 8.5."
-          },
-          {
-            "id": "98b281bc-29f2-4e2b-8695-5aa195ae65f4",
-            "prompt": "Why does it matter that two independent agents reached the same bootstrap answer, and that a physicist and Lean both checked it?",
-            "options": [
-              "It doesn't matter — any single agent's answer would have been treated the same way",
-              "It's redundant verification: independent convergence plus human and formal checks guard against the subtle, confident-sounding errors AI-generated proofs can contain",
-              "It proves the result must be wrong, since real proofs don't need multiple checks",
-              "It was only done because the first 61 attempts used the same buggy code"
-            ],
-            "correctIndex": 1,
-            "explanation": "61 earlier parallel attempts had already failed, so independent agreement between two agents, a physicist's review, and Lean's formal verification together build confidence that no single point of failure slipped a wrong result through."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "9355fc1c-6fdc-4751-b3c5-14a0d0d679a7",
-          "title": "Claude solves two open problems in the physics of black holes — Anthropic",
-          "url": "https://www.anthropic.com/research/claude-black-hole-physics"
-        },
-        {
-          "id": "7ee5099c-e76c-467a-a812-98aa1d24a762",
-          "title": "Phase transition paper (Hawking-Page, N=4 super Yang-Mills)",
-          "url": "https://hexagonmath.org/2611.00175v1"
-        },
-        {
-          "id": "082b40fa-3be2-48c5-bbc3-5f15477d66ba",
-          "title": "Modular bootstrap paper (3D gravity)",
-          "url": "https://hexagonmath.org/2611.00174v1"
-        }
-      ],
-      "id": "1e8a7bc0-ba23-4786-831f-d0b508bed8b8",
-      "publishedDate": "2026-12-13T06:37:59Z"
     }
   ]
 }
