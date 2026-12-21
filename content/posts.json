@@ -1,6 +1,591 @@
 {
   "posts": [
     {
+      "title": "Semantic Caching: Skipping Repeat LLM Calls",
+      "subtitle": "Cache by meaning, not exact text — and watch your LLM bill and latency drop",
+      "category": "LLMs",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "semantic-caching",
+        "embeddings",
+        "latency",
+        "cost-optimization",
+        "llm-serving"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "arrow.triangle.2.circlepath",
+      "summary": "Semantic caching stores past LLM responses keyed by embedding similarity instead of exact text match, so paraphrased or reworded questions can still hit the cache. It's a major cost and latency win for high-repeat traffic like FAQs and support bots, but the similarity threshold is a real tuning knob — set it wrong and you serve a confidently wrong answer instead of a slow correct one.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Most 'Different' User Questions Are the Same Question in Disguise",
+          "body": "Semantic caching stores past LLM responses keyed by the meaning of the query (via embeddings), not its exact text, so paraphrased or reworded questions can still hit the cache.",
+          "bullets": [
+            "A traditional exact-match cache only helps if the byte-for-byte same string is sent twice — rare in real chat traffic",
+            "Semantic caching checks embedding similarity against stored queries instead of string equality",
+            "Used in production RAG/chatbot stacks via tools like GPTCache, Redis vector search, and various vendor-hosted caching layers"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "table": null,
+          "id": "89d5c055-6166-406f-8d33-a0fe74ea80c3"
+        },
+        {
+          "kind": "problem",
+          "title": "Exact-Match Caching Barely Moves the Needle on Real Traffic",
+          "body": "\"What's your refund policy?\" and \"How do refunds work?\" are the same question to a user, but a hash-based exact-match cache treats them as two unrelated keys — so it misses almost every real repeat question.",
+          "bullets": [
+            "Customer support and FAQ-style traffic is full of near-duplicate questions worded differently",
+            "Every cache miss means paying for a full LLM call again — in both latency (seconds) and tokens (dollars)",
+            "At scale, a large fraction of traffic to a support or FAQ bot clusters around a small number of underlying questions, just reworded"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "bb28129a-4564-4366-8a1f-491fcf392c8a"
+        },
+        {
+          "kind": "solution",
+          "title": "Embed, Search, Decide: The Three-Step Loop",
+          "body": "On each incoming query: embed it into a vector, search a vector index of previously-answered queries for the nearest neighbor, and if its similarity clears a threshold, return the cached response instead of calling the LLM.",
+          "bullets": [
+            "Step 1 — Embed: convert the new query into the same embedding space used for cached queries",
+            "Step 2 — Search: run an approximate nearest-neighbor lookup (e.g. HNSW) against the cache's vector index",
+            "Step 3 — Decide: if cosine similarity clears a threshold (commonly ~0.85-0.95), serve the cached answer; otherwise call the LLM and cache the new pair",
+            "The threshold is the entire tradeoff knob: too low and you serve wrong answers to different questions; too high and you barely cache anything"
+          ],
+          "symbol": "magnifyingglass",
+          "table": null,
+          "id": "e15bdede-83ad-40a5-9700-e1405a4e5e6d"
+        },
+        {
+          "kind": "architecture",
+          "title": "Where It Sits in the Request Path",
+          "body": "Semantic caching sits as a gate in front of the LLM call, parallel to (and often combined with) a RAG retrieval step.",
+          "bullets": [
+            "Query comes in → embed → check semantic cache → on a hit: return the stored answer, no LLM call and no retrieval",
+            "On a miss → proceed to the normal pipeline (retrieval + generation) → store the new (query embedding, response) pair before returning",
+            "Cache entries typically need a TTL or an invalidation hook — a cached answer about 'current pricing' goes stale the instant pricing changes"
+          ],
+          "symbol": "point.3.connected.trianglepath.dotted",
+          "table": null,
+          "id": "e06b71bb-2143-4eab-83b9-7603c69c2d0c"
+        },
+        {
+          "kind": "comparison",
+          "title": "Semantic Caching vs. Prompt Caching vs. Exact-Match Caching",
+          "body": "These are complementary, not competing — a production system often runs all three at once.",
+          "bullets": [],
+          "symbol": "chart.bar.xaxis",
+          "table": {
+            "headers": [
+              "Technique",
+              "Matches on",
+              "Saves"
+            ],
+            "rows": [
+              [
+                "Exact-match cache",
+                "Byte-identical request string",
+                "LLM call, only on literal repeats"
+              ],
+              [
+                "Prompt caching (KV reuse)",
+                "Shared token prefix across requests",
+                "Re-computing attention over repeated prefix tokens"
+              ],
+              [
+                "Semantic caching",
+                "Meaning (embedding similarity) of the query",
+                "The entire LLM call, across differently-worded questions"
+              ]
+            ]
+          },
+          "id": "7286ffc9-665d-4054-a412-041020c27c57"
+        },
+        {
+          "kind": "example",
+          "title": "A Support Bot, Before and After",
+          "body": "A support bot gets \"How do I cancel my subscription?\", then an hour later \"I want to cancel my plan, how?\" from a different user.",
+          "bullets": [
+            "Exact-match cache: miss on the second query — different string, so a full LLM call plus retrieval runs again",
+            "Semantic cache (threshold 0.9): the second query embeds to roughly 0.94 cosine similarity with the first — instant hit, same answer returned at zero LLM cost",
+            "Net effect at scale: FAQ-heavy workloads can see a large share of traffic served straight from cache instead of hitting the model"
+          ],
+          "symbol": "bubble.left.and.bubble.right.fill",
+          "table": null,
+          "id": "12eaaade-bbb3-4a33-8ae4-ddc2fd463f62"
+        },
+        {
+          "kind": "concept",
+          "title": "When Semantic Caching Backfires",
+          "body": "The technique's biggest risk isn't cost — it's confidently returning a wrong answer for a subtly different question.",
+          "bullets": [
+            "False positives are the real danger: \"How do I cancel my Pro plan?\" and \"How do I cancel my Team plan?\" can embed close together but need different answers",
+            "Bad fit for queries whose correct answer depends on the current user's identity, account state, or live data — caching risks leaking another user's context or serving stale state",
+            "Bad fit for open-ended or creative generation, where no two queries truly 'mean the same thing' in a reusable sense",
+            "Needs active invalidation for anything time-sensitive — a confidently stale cached answer is worse than a slow fresh one"
+          ],
+          "symbol": "xmark.shield.fill",
+          "table": null,
+          "id": "734cf8f7-ac14-4fa2-ae95-cb763b469051"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Core Idea, Compressed",
+          "body": null,
+          "bullets": [
+            "Cache by meaning (embedding similarity), not exact text — catches paraphrased repeat questions exact-match misses entirely",
+            "Three steps: embed the query, nearest-neighbor search the cache, serve if similarity clears a threshold",
+            "The similarity threshold is the single most important tuning knob — it trades cache hit-rate against wrong-answer risk",
+            "Best for high-repeat, low-personalization traffic (FAQs, support); worst for personalized, stateful, or time-sensitive queries",
+            "Complements, not replaces, prompt caching and retrieval — production stacks typically layer all three"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null,
+          "id": "94aaf1bb-5a22-4a8f-940d-f8f27143debb"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What does semantic caching key its cache lookups on?",
+            "options": [
+              "Embedding similarity to previously answered queries",
+              "The exact byte-for-byte text of the request",
+              "The user's IP address",
+              "The length of the response"
+            ],
+            "correctIndex": 0,
+            "explanation": "Semantic caching compares meaning via vector similarity, which is exactly what lets differently-worded questions still hit the cache.",
+            "id": "8e875f67-6e80-4795-8f72-ea9a7610b1ab"
+          },
+          {
+            "prompt": "What's the main risk of setting the similarity threshold too low?",
+            "options": [
+              "Different questions get matched together and the wrong cached answer gets served",
+              "The cache never gets used at all",
+              "The LLM call becomes slower",
+              "Embeddings stop working correctly"
+            ],
+            "correctIndex": 0,
+            "explanation": "A low threshold widens what counts as a 'match,' which raises the chance that two genuinely different questions are treated as the same cached entry.",
+            "id": "e0c1fde1-1e5e-4c65-be2b-df0983d2f6b7"
+          },
+          {
+            "prompt": "Why is semantic caching a poor fit for queries about a specific user's account state?",
+            "options": [
+              "The cached answer could leak one user's account-specific data to a different, similarly-worded query from another user",
+              "Account data can't be embedded into vectors",
+              "It makes the vector index too large to search",
+              "It's technically impossible to cache personalized queries"
+            ],
+            "correctIndex": 0,
+            "explanation": "If the cache serves a stored answer based on wording similarity alone, it can return one user's account-specific response to a different user asking a similarly-phrased question — a real correctness and privacy risk.",
+            "id": "230acfc1-9ae8-4407-9752-90a38ffe7563"
+          }
+        ]
+      },
+      "references": [],
+      "id": "af04a26c-76a7-4f89-9a69-7665a6c769c0",
+      "publishedDate": "2026-12-21T18:39:40Z"
+    },
+    {
+      "title": "GPT-6.3 Astra: OpenAI's 24-Hour Persistent Agent Mode",
+      "subtitle": "Same $8/$40 token pricing as 6.2, but it can now stay on one task for a full day",
+      "category": "AI Innovations",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "openai",
+        "gpt-6-3-astra",
+        "ai-agents",
+        "persistent-mode",
+        "benchmarks"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "clock.fill",
+      "summary": "OpenAI released GPT-6.3 Astra on December 11, 2026, its new flagship model in ChatGPT, Codex, and the API, headlined by a beta 'persistent mode' that can keep working a single task for up to 24 hours. Token pricing holds flat versus GPT-6.2 Astra, and OpenAI's own Terminal-Bench 4.1 table shows gains at higher cost-per-task efficiency, though independent testing found persistent-mode runs trade some accuracy for a notably higher cost.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "OpenAI Ships GPT-6.3 Astra, Its New Flagship for Long, Complex Work",
+          "body": "Released Dec 11, 2026, GPT-6.3 Astra succeeds GPT-6.2 Astra and is rolling out in ChatGPT (Plus/Pro/Business/Edu/Enterprise), Codex, and the API as gpt-6.3-astra.",
+          "bullets": [
+            "Native audio and video understanding, not a bolted-on transcription step",
+            "New 'persistent mode' (beta): keeps working one task for up to 24 hours",
+            "API pricing unchanged from 6.2: $8 per million input tokens, $40 per million output tokens at standard context length"
+          ],
+          "symbol": "clock.fill",
+          "table": null,
+          "id": "45a59df6-9d88-4f0c-861d-dabeb7722861"
+        },
+        {
+          "kind": "problem",
+          "title": "Agent Tasks Outlive a Single Context Window's Attention Span",
+          "body": "Long coding or research tasks often need hours of iterative work, but chat-style models are built to answer one turn at a time — they don't natively sustain a single goal across an extended, unattended run.",
+          "bullets": [
+            "Long-horizon work (large refactors, multi-step research) needs the model to keep its own plan straight for hours, not minutes",
+            "Prior approaches stitch together many short calls via external orchestration, adding engineering overhead and losing context between calls",
+            "Native audio/video previously meant separate transcription or vision pipelines bolted onto a text-only model"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "0dcafedd-8146-459b-b45d-ba77fb786b54"
+        },
+        {
+          "kind": "solution",
+          "title": "Persistent Mode: One Goal, Up to 24 Hours",
+          "body": "Persistent mode, in beta through Codex and the Responses API, lets GPT-6.3 Astra keep working a single request for up to 24 hours instead of ending after one response.",
+          "bullets": [
+            "Beta feature — not yet in the standard ChatGPT chat surface, only Codex and the Responses API",
+            "OpenAI's documentation is reported to warn that persistent runs can use substantially more tokens than a normal request",
+            "Native audio and video perception removes the need for a separate transcription or vision step in multimodal agent pipelines"
+          ],
+          "symbol": "bolt.fill",
+          "table": null,
+          "id": "2a6ea7e2-1175-4412-9fbe-71406e6c76ee"
+        },
+        {
+          "kind": "architecture",
+          "title": "Pricing Tiers Stay the Same Shape as GPT-6.2",
+          "body": "GPT-6.3 Astra keeps the same two-tier pricing structure as its predecessor: requests under 272,000 input tokens use standard rates, and larger requests pay a long-context surcharge across the entire request.",
+          "bullets": [],
+          "symbol": "chart.bar.xaxis",
+          "table": {
+            "headers": [
+              "Tier",
+              "Input / Cached input / Output (per 1M tokens)"
+            ],
+            "rows": [
+              [
+                "Standard (≤272K input tokens)",
+                "$8 / $0.40 / $40"
+              ],
+              [
+                "Long-context (>272K input tokens)",
+                "$16 / $0.80 / $60"
+              ]
+            ]
+          },
+          "id": "d84de476-33c7-44db-948a-d62df6728bc7"
+        },
+        {
+          "kind": "comparison",
+          "title": "Terminal-Bench 4.1: Accuracy per Dollar",
+          "body": "Numbers are OpenAI's own published, self-reported benchmark table — not independently audited.",
+          "bullets": [
+            "Medium-effort mode trades roughly 7 points of accuracy for about 3.5x lower cost per task",
+            "Independent testing (Artificial Analysis) measured persistent mode at 63.6% on the same benchmark — below OpenAI's 67.3% max-effort figure"
+          ],
+          "symbol": "chart.bar.xaxis",
+          "table": {
+            "headers": [
+              "Mode",
+              "Terminal-Bench 4.1 score",
+              "Cost per task"
+            ],
+            "rows": [
+              [
+                "GPT-6.3 Astra, max effort",
+                "67.3%",
+                "$4.40"
+              ],
+              [
+                "GPT-6.3 Astra, medium effort",
+                "60.6%",
+                "$1.26"
+              ],
+              [
+                "Claude Fable 5.2 (OpenAI's comparison point)",
+                "65.8%",
+                "$49.98"
+              ]
+            ]
+          },
+          "id": "5f822ea7-b3b1-44e7-887d-ba046d63b63f"
+        },
+        {
+          "kind": "example",
+          "title": "A 6-Hour Codebase Migration, Hands-Off",
+          "body": "Picture pointing GPT-6.3 Astra's persistent mode at 'migrate this service from REST to gRPC, run the test suite, fix failures, open a PR' instead of a single prompt-response exchange.",
+          "bullets": [
+            "Without persistent mode: an external harness must repeatedly re-prompt the model, re-supplying progress context — brittle and token-hungry",
+            "With persistent mode: the model tracks its own progress across the full window in one continuous run",
+            "Independent benchmarking shows this isn't free: a persistent run scored about 63% versus 64% for a single max-effort call, at roughly 3x the cost, per Artificial Analysis"
+          ],
+          "symbol": "video.fill",
+          "table": null,
+          "id": "2e18b9ae-a662-46b5-87a3-59a4f5e93631"
+        },
+        {
+          "kind": "concept",
+          "title": "Where Persistent Mode Isn't the Right Tool",
+          "body": "Persistent mode is a beta feature with real tradeoffs, not a universal upgrade over a normal call.",
+          "bullets": [
+            "Independent testing already shows it can cost roughly 3x a standard max-effort call while scoring slightly lower on the same benchmark",
+            "It's only available in Codex and the Responses API, not the everyday ChatGPT chat surface",
+            "OpenAI's own docs reportedly flag higher token usage as a built-in risk of letting a task run unattended for hours",
+            "For short, well-defined tasks a single normal call remains faster and cheaper — persistent mode earns its cost on tasks that genuinely span many hours"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "f2beb1b2-5a55-4deb-a6cd-c35146496e0c"
+        },
+        {
+          "kind": "takeaways",
+          "title": "What to Actually Take From This Release",
+          "body": null,
+          "bullets": [
+            "Persistent mode is the headline feature — a model that sustains one task across hours, not primarily a per-token accuracy jump",
+            "Pricing held flat at $8/$40 per million tokens versus GPT-6.2 Astra; the real story is cost-per-completed-task, not the sticker price",
+            "OpenAI's self-reported Terminal-Bench 4.1 numbers show gains at max effort, but independent testing found persistent mode trades a few points of accuracy for roughly 3x the token cost",
+            "Safety classification is unchanged from 6.2: 'critical' threshold for cybersecurity, 'high' for biological/chemical capabilities and AI self-improvement under OpenAI's preparedness framework"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null,
+          "id": "0c6c3db7-667e-48fb-a420-32507c0401f3"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What is GPT-6.3 Astra's 'persistent mode'?",
+            "options": [
+              "A beta feature that lets the model keep working a single task for up to 24 hours in Codex and the Responses API",
+              "A mode that reduces API pricing by half",
+              "A mode exclusive to the free ChatGPT tier",
+              "A setting that disables all safety filters"
+            ],
+            "correctIndex": 0,
+            "explanation": "Persistent mode is specifically about task duration and continuity — one uninterrupted run, not a pricing or safety toggle.",
+            "id": "0cc4df83-3e3b-46ad-9776-ca9204b9a504"
+          },
+          {
+            "prompt": "How does GPT-6.3 Astra's standard API pricing compare to GPT-6.2 Astra's?",
+            "options": [
+              "Unchanged — $8 input / $40 output per million tokens under the standard context tier",
+              "50% cheaper across the board",
+              "Free for the first 272,000 tokens",
+              "Priced per request instead of per token"
+            ],
+            "correctIndex": 0,
+            "explanation": "OpenAI kept token pricing flat between the two versions; the improvements are in capability and cost-per-completed-task, not the per-token price.",
+            "id": "1080c0ab-0182-4d6e-8ae4-978f07a7302f"
+          },
+          {
+            "prompt": "What did independent testing (Artificial Analysis) find about persistent mode's efficiency on Terminal-Bench 4.1?",
+            "options": [
+              "It scored slightly lower than a standard max-effort call while costing roughly 3x as much",
+              "It was both cheaper and more accurate than the standard mode",
+              "It only works for video-only tasks",
+              "It matched OpenAI's self-reported numbers exactly"
+            ],
+            "correctIndex": 0,
+            "explanation": "Independent measurement found persistent mode isn't a pure win — it traded a bit of accuracy for a notably higher cost per task compared to a single max-effort run.",
+            "id": "04de008f-143a-4c08-a874-3ee4047717f1"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Introducing GPT-6.3 Astra — OpenAI",
+          "url": "https://openai.com/index/introducing-gpt-6-3-astra/",
+          "id": "c27ad11d-9cd7-4109-a3c0-e710b7a814c8"
+        },
+        {
+          "title": "OpenAI launches GPT-6.3 Astra with native audio/video perception and 24-hour persistent mode — VentureBeat",
+          "url": "https://venturebeat.com/ai/openai-launches-gpt-6-3-astra-with-native-audio-video-perception-and-24-hour-persistent-mode",
+          "id": "9feb8203-2504-424f-93c0-2b3ad64e0e5f"
+        }
+      ],
+      "id": "8c3f9387-6f21-49c8-9c81-4859c2dffcbe",
+      "publishedDate": "2026-12-21T18:39:40Z"
+    },
+    {
+      "title": "AASIST4: One Detector, 4x Fewer Deepfake Errors",
+      "subtitle": "A 7-author open study pools 15 benchmarks and cuts pooled error from 16.3% to 4.05%",
+      "category": "AI Concepts",
+      "difficulty": "Intermediate",
+      "postKind": "paper",
+      "tags": [
+        "deepfake-detection",
+        "speech-ai",
+        "benchmarking",
+        "audio-ml",
+        "security"
+      ],
+      "estimatedMinutes": 4,
+      "heroSymbol": "waveform.badge.exclamationmark",
+      "summary": "AASIST4 pairs a W2V-BERT 2.0 audio front-end with a scaled AASIST graph-attention back-end, trained on ~26,000 hours across 42 datasets, and reports a pooled equal error rate of 4.05% across 15 public benchmarks versus 16.3% for the best released prior detector. The authors also release an open leaderboard, the Speech Anti-Spoofing Arena, so future claims can be checked the same way.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "A Pooled Benchmark Exposes How Fragile Deepfake Detectors Really Are",
+          "body": "AASIST4 (arXiv:2612.23279, Dec 2026) trains one detector and tests it across 15-20 independent benchmarks at once, where most prior work tests on just one or two.",
+          "bullets": [
+            "Pooled equal error rate (EER): 4.05%, down from 16.3% for the best released detector on the same 15 sets",
+            "Trained on roughly 26,000 hours of audio across 40+ languages from 42 datasets",
+            "Code, weights, training data, and an open leaderboard (Speech Anti-Spoofing Arena) released alongside the paper"
+          ],
+          "symbol": "waveform.badge.exclamationmark",
+          "table": null,
+          "id": "56bcc33a-649b-4ac0-b66c-d7a333e3e38b"
+        },
+        {
+          "kind": "problem",
+          "title": "Detectors That Ace One Benchmark Collapse on the Next",
+          "body": "Most speech deepfake detectors are trained and tested on a single narrow benchmark, so a tiny reported error rate can hide a detector that fails badly on deepfakes made by a generator it never saw.",
+          "bullets": [
+            "A detector's published EER often only describes performance on the exact spoofing methods present in its own training distribution",
+            "The paper's baseline comparison: the best previously released detector scores 16.3% pooled EER once evaluated across 15 benchmarks instead of one",
+            "Real deployments face deepfake generators that didn't exist when any given detector was trained"
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "table": null,
+          "id": "0e60c3cc-a052-48d2-b4a7-76758d38cbdc"
+        },
+        {
+          "kind": "solution",
+          "title": "Scale the Backbone, Widen the Data, Then Test Broadly",
+          "body": "AASIST4 pairs a W2V-BERT 2.0 self-supervised audio front-end with a deeper, scaled version of the AASIST graph-attention back-end, trained on a deliberately wide data pool before ever touching the test benchmarks.",
+          "bullets": [
+            "Front-end: W2V-BERT 2.0, a large pretrained speech representation model, not a hand-built feature extractor",
+            "Back-end: a scaled, deeper AASIST graph-attention network classifies those representations as real or spoofed",
+            "Training pool: ~26,000 hours pulled from 42 datasets spanning 40+ languages, explicitly to avoid overfitting to one generator family"
+          ],
+          "symbol": "cpu.fill",
+          "table": null,
+          "id": "25d0a450-c549-488c-96da-8abeff9ee818"
+        },
+        {
+          "kind": "architecture",
+          "title": "The Speech Anti-Spoofing Arena: A Leaderboard, Not Just a Paper",
+          "body": "Alongside the model, the authors release an open leaderboard that re-scores any submitted detector across the same pooled benchmark set, so claims become comparable instead of each paper picking its own favorable subset.",
+          "bullets": [
+            "Standardizes evaluation across dozens of public datasets instead of one cherry-picked benchmark",
+            "Reports both a pooled mean (weighted by dataset size) and a macro mean (every dataset weighted equally) — the paper notes these can disagree sharply",
+            "One baseline detector ranks very differently depending on which mean is used, which is exactly why the paper reports both"
+          ],
+          "symbol": "list.bullet.rectangle",
+          "table": null,
+          "id": "c2ed32fb-9e66-42dc-ae43-097a6839334a"
+        },
+        {
+          "kind": "comparison",
+          "title": "Pooled EER: AASIST4 vs. the Best Released Baseline",
+          "body": "Figures as reported in the paper's own evaluation tables.",
+          "bullets": [],
+          "symbol": "chart.bar.xaxis",
+          "table": {
+            "headers": [
+              "Metric",
+              "Best prior released detector",
+              "AASIST4"
+            ],
+            "rows": [
+              [
+                "Pooled EER (15 benchmarks)",
+                "16.3%",
+                "4.05%"
+              ],
+              [
+                "Macro EER (equal-weighted)",
+                "—",
+                "2.15%"
+              ],
+              [
+                "Best detector on how many of 20 test sets",
+                "—",
+                "16 of 20"
+              ]
+            ]
+          },
+          "id": "cf85cbe6-c0fd-4e0c-9e24-99476b663a73"
+        },
+        {
+          "kind": "example",
+          "title": "Where It Still Breaks",
+          "body": "The paper is explicit that the gains don't hold everywhere: adversarially perturbed audio is called out as the model's main weak point, and performance swings a lot across individual subsets.",
+          "bullets": [
+            "On a clean in-distribution set (RuASD), AASIST4 reaches about 1.3% EER — far better than its 4.05% pooled average",
+            "Adversarially perturbed audio (small, targeted edits meant to fool the detector) pushes error rates up sharply — the paper flags this as the main open weakness",
+            "A detector trained at this scale is overkill for screening a single known TTS voice — simpler, cheaper classifiers remain fine there"
+          ],
+          "symbol": "shield.lefthalf.filled",
+          "table": null,
+          "id": "1b24f256-8d52-4cd4-bb1a-ee8168f310fe"
+        },
+        {
+          "kind": "takeaways",
+          "title": "What Actually Changed Here",
+          "body": null,
+          "bullets": [
+            "The headline number isn't just a better model — it's better, standardized measurement: pooling 15+ benchmarks instead of one exposes gaps single-benchmark papers hide",
+            "4.05% pooled EER vs. 16.3% for the prior best released detector is roughly a 4x reduction, measured against released models, not every proprietary detector in existence",
+            "Open leaderboards (Speech Anti-Spoofing Arena) matter as much as the model release — they make future claims independently checkable",
+            "Adversarial robustness, not clean-audio accuracy, is now the open problem for this line of work"
+          ],
+          "symbol": "checkmark.seal.fill",
+          "table": null,
+          "id": "af3b3c41-2a19-461a-879f-e798b7ca61f0"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "Why does AASIST4's pooled EER of 4.05% matter more than a single-benchmark score?",
+            "options": [
+              "Because it was tested across 15 independent public benchmarks at once, not just the one it was tuned for",
+              "Because pooled EER is mathematically always lower than any single benchmark's EER",
+              "Because it was computed without using any test data",
+              "Because the authors only used synthetic benchmarks"
+            ],
+            "correctIndex": 0,
+            "explanation": "A detector can excel on one benchmark and still fail elsewhere. Pooling 15 independent benchmarks is a much harder, more realistic test of how well it generalizes.",
+            "id": "91277ca0-f6fa-4040-99c0-6268ef3c65a2"
+          },
+          {
+            "prompt": "What's the key architectural change in AASIST4 versus earlier AASIST versions?",
+            "options": [
+              "Pairing a large pretrained W2V-BERT 2.0 front-end with a deeper, scaled AASIST graph-attention back-end",
+              "Removing the graph-attention layer entirely",
+              "Replacing all real training audio with synthetic audio only",
+              "Switching from audio input to text-only input"
+            ],
+            "correctIndex": 0,
+            "explanation": "AASIST4 keeps the graph-attention idea but scales it and feeds it from a much stronger pretrained speech representation (W2V-BERT 2.0) instead of hand-built features.",
+            "id": "98edfd8a-f998-4d9a-b525-149ba106a950"
+          },
+          {
+            "prompt": "According to the paper, what's AASIST4's main remaining weakness?",
+            "options": [
+              "Adversarially perturbed audio deliberately crafted to fool the detector",
+              "It can't process any language other than English",
+              "It requires more training data than publicly exists",
+              "It can't run on GPUs"
+            ],
+            "correctIndex": 0,
+            "explanation": "The authors call out adversarial robustness as the open problem — clean, naturally-generated deepfakes are handled well, but targeted adversarial perturbations still raise error rates sharply.",
+            "id": "7bc69b61-b825-46e7-846f-26e8d70abccb"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "AASIST4: A Large-Scale Study of Speech Deepfake Detection across Foundation Models, Data and Benchmarks (arXiv:2612.23279)",
+          "url": "https://arxiv.org/abs/2612.23279",
+          "id": "63c1ba1b-5a80-4dbf-98d9-dd4e8c7dcf69"
+        },
+        {
+          "title": "AASIST4 Speech Deepfake Detector Cuts Pooled Error Fourfold Across 15 Benchmarks",
+          "url": "https://letsdatascience.com/news/aasist4-speech-deepfake-detector-cuts-pooled-error-fourfold-afee6189",
+          "id": "6b01eca7-deae-4a20-bd65-52b3d4de17d9"
+        }
+      ],
+      "id": "8d0daf03-a860-4bc7-a4e1-284b2d513fcb",
+      "publishedDate": "2026-12-21T18:39:40Z"
+    },
+    {
       "id": "8a70bd47-59f1-4dc7-8906-17ea844229d1",
       "title": "Qwen4's Hybrid Attention: 1M Context, 3B Active Params",
       "subtitle": "Alibaba swaps pure softmax attention for a linear+sparse hybrid, aimed at long agent runs",
@@ -10495,567 +11080,6 @@
           "url": "https://github.com/QwenLM/Qwen-SVG"
         }
       ]
-    },
-    {
-      "id": "7e2f56fc-4eec-4ef8-a094-107789679296",
-      "title": "Chunking: The RAG Decision Everyone Skips",
-      "subtitle": "Before you pick an embedding model, decide how you're going to cut up the text — it matters more",
-      "category": "RAG",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "rag",
-        "chunking",
-        "embeddings",
-        "vector search",
-        "retrieval"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "scissors",
-      "publishedDate": "2026-12-14T18:36:32Z",
-      "summary": "Chunking — how you split documents before embedding them — quietly decides whether RAG retrieval works at all. Chunks that are too small lose context; chunks that are too large dilute relevance. The fix isn't one universal chunk size, but matching the splitting strategy to the shape of the document.",
-      "body": null,
-      "artPrompt": null,
-      "slides": [
-        {
-          "id": "ac85acba-6bd5-403e-9d02-21bf60da7dab",
-          "kind": "cover",
-          "title": "RAG Breaks at the Scissors, Not the Embedding Model",
-          "body": "Teams obsess over which embedding model and vector database to use, then split every document the same naive way. Bad chunking silently caps your retrieval quality no matter how good the embeddings are.",
-          "bullets": [],
-          "symbol": "scissors",
-          "table": null
-        },
-        {
-          "id": "388bbf81-c8d7-4786-b23b-e75c21fe408a",
-          "kind": "problem",
-          "title": "Why a Chunk's Boundaries Decide What Gets Found",
-          "body": null,
-          "bullets": [
-            "An embedding model compresses a chunk of text into one vector — it represents whatever ideas are inside that chunk, averaged together.",
-            "If a chunk cuts a sentence or a warning off from its context, the embedding represents an incomplete thought — a query that should match it may miss, or match weakly.",
-            "If a chunk spans several unrelated topics, the embedding smears across all of them, so it stops being a strong match for any single query.",
-            "Retrieval can only return what you chunked into existence — a perfect embedding model can't fix a document that was split in a way that destroyed its meaning."
-          ],
-          "symbol": "questionmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "b8bc2011-d9ce-4ab4-8bd3-ddf841ee0bd9",
-          "kind": "concept",
-          "title": "Three Ways to Cut: Fixed, Recursive, Semantic",
-          "body": null,
-          "bullets": [
-            "Fixed-size chunking: split every N tokens (commonly 256-512) with a small overlap (roughly 10-20%) so context isn't fully lost at the seam. Simple, fast, and completely ignores document structure.",
-            "Recursive character/structure splitting: try the biggest natural boundary first (paragraph, then sentence, then word) and only fall back to a harder cut when a unit is still too big. Respects structure without needing a model.",
-            "Semantic chunking: embed consecutive sentences and cut where the embedding similarity between neighbors drops sharply — the text is split where the *topic* actually changes, not at an arbitrary token count.",
-            "None of these needs to be exclusive — many production pipelines use recursive splitting as the default and reserve semantic chunking for long, topic-shifting documents."
-          ],
-          "symbol": "square.on.square",
-          "table": null
-        },
-        {
-          "id": "c494fef9-8481-4724-9d68-596de26fb29a",
-          "kind": "example",
-          "title": "One Manual, Two Very Different Results",
-          "body": "A product safety manual has a paragraph describing a feature, immediately followed by a bolded warning clause in the next sentence.",
-          "bullets": [
-            "Fixed-size chunking at 512 tokens cuts mid-paragraph: the warning lands as the first line of the *next* chunk, disconnected from the feature it modifies. A query about that feature's risks retrieves the feature chunk — without its warning.",
-            "Recursive splitting on paragraph boundaries keeps the whole paragraph (feature + warning) in one chunk, because it respects the document's natural structure instead of a raw token count.",
-            "Semantic chunking would likely agree here too: the warning sentence is topically continuous with the feature description, so similarity stays high and no cut happens between them.",
-            "The failure wasn't the embedding model — it was a boundary drawn in the wrong place before the embedding model ever saw the text."
-          ],
-          "symbol": "doc.text.magnifyingglass",
-          "table": null
-        },
-        {
-          "id": "34114a6b-19c8-44cf-b75e-c1368608423f",
-          "kind": "comparison",
-          "title": "Picking a Strategy",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Strategy",
-              "Compute cost",
-              "Respects structure?",
-              "Best for"
-            ],
-            "rows": [
-              [
-                "Fixed-size + overlap",
-                "Lowest",
-                "No",
-                "Short, uniform text (FAQs, chat logs)"
-              ],
-              [
-                "Recursive splitting",
-                "Low",
-                "Yes (headers/paragraphs/sentences)",
-                "Most general documents by default"
-              ],
-              [
-                "Semantic chunking",
-                "Highest (embeds at split time)",
-                "Yes (by meaning, not format)",
-                "Long docs with shifting topics (reports, books)"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "7afe49a1-6389-418d-87cf-d261a474a039",
-          "kind": "problem",
-          "title": "Pitfalls and When Not to Bother",
-          "body": null,
-          "bullets": [
-            "Too small (e.g., single sentences): fast and precise, but each chunk is missing surrounding context — retrieval returns fragments a reader (or an LLM) can't fully interpret alone.",
-            "Too large (e.g., whole documents): maximum context per chunk, but the embedding dilutes across every topic in it, so retrieval precision drops and you may blow past the generator's useful context budget.",
-            "Overlap isn't free: 20% overlap on fixed-size chunks means ~20% more storage and embedding compute for marginal context preservation — tune it down for very uniform corpora.",
-            "Don't reach for semantic chunking on short, structurally uniform text (short FAQs, log lines, chat messages) — the extra embedding-at-split-time cost buys you nothing when there's no topic drift to detect."
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "6d0baa6a-5ef0-4811-8f50-62727a1598f8",
-          "kind": "takeaways",
-          "title": "Match the Cut to the Document",
-          "body": null,
-          "bullets": [
-            "Chunking decides what context an embedding can possibly represent — it caps retrieval quality before the embedding model or vector database ever gets involved.",
-            "Fixed-size is simplest but structure-blind; recursive splitting respects natural boundaries cheaply; semantic chunking cuts by meaning at the highest cost.",
-            "Diagnose bad retrieval by reading actual chunks first — a missing warning or orphaned clause usually means the cut, not the embedding, is the problem.",
-            "Default to recursive structural splitting, and upgrade to semantic chunking only for long, topic-shifting documents where it earns its extra cost."
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "ea0cfcc7-4f64-40d7-bcaa-21649fb9942e",
-            "prompt": "What happens when a RAG chunk is too large and spans multiple unrelated topics?",
-            "options": [
-              "Retrieval becomes faster but uses more storage",
-              "The embedding dilutes across all the topics inside it, lowering retrieval precision for any single query",
-              "The chunk becomes impossible to embed at all",
-              "Nothing — larger chunks always improve retrieval"
-            ],
-            "correctIndex": 1,
-            "explanation": "An embedding represents everything inside its chunk averaged together. Cram in several topics and the vector stops being a strong, specific match for queries about any one of them."
-          },
-          {
-            "id": "1e322872-8181-43ba-9bce-198e4a15c429",
-            "prompt": "What does semantic chunking cut on, that fixed-size chunking ignores?",
-            "options": [
-              "The file's byte size",
-              "A drop in embedding similarity between consecutive sentences, signaling a topic change",
-              "The number of named entities in the text",
-              "Whitespace characters only"
-            ],
-            "correctIndex": 1,
-            "explanation": "Semantic chunking embeds consecutive sentences and splits where neighboring similarity drops sharply — i.e., where the topic actually shifts — instead of cutting at a fixed token count regardless of meaning."
-          },
-          {
-            "id": "343cad70-6f7c-4c43-ae30-a69fb54dccff",
-            "prompt": "When is it reasonable to skip semantic chunking entirely?",
-            "options": [
-              "Always — semantic chunking is strictly worse",
-              "For short, structurally uniform text like FAQs or chat logs, where there's no topic drift to detect",
-              "Only when using a vector database",
-              "Never — every corpus benefits equally"
-            ],
-            "correctIndex": 1,
-            "explanation": "Semantic chunking's extra embed-at-split-time cost pays off on long, topic-shifting documents. On short, uniform text there's no meaningful topic drift for it to find, so simpler recursive or fixed-size splitting is just as good for less compute."
-          }
-        ]
-      },
-      "references": []
-    },
-    {
-      "title": "Pacing the Frontier: Why Loss Alone Can't Gate AI Risk",
-      "subtitle": "Anthropic's chief scientist answers OpenAI's loss-based safety proposal with data of his own.",
-      "category": "AI News",
-      "difficulty": "Advanced",
-      "postKind": "release",
-      "tags": [
-        "ai safety",
-        "anthropic",
-        "pretraining loss",
-        "alignment",
-        "scaling laws",
-        "ai policy"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "speedometer",
-      "summary": "Anthropic's Jared Kaplan responds to OpenAI's proposal to pace AI development using pretraining loss, showing loss alone misses RL-driven capability jumps and can be gamed. He argues for combining capability scores, misalignment audits, and independent evaluators instead.",
-      "slides": [
-        {
-          "id": "685045a0-3314-4fcd-a2c7-1a47ec5281cf",
-          "kind": "cover",
-          "title": "A New Idea: Pace AI by Watching the Loss Curve",
-          "body": null,
-          "bullets": [
-            "OpenAI's chief scientist Jakub Pachocki proposed 'common limits' on pretraining loss",
-            "Anthropic's Jared Kaplan responds on Dec 4, 2026 — with Anthropic's own loss data"
-          ],
-          "symbol": "chart.line.downtrend.xyaxis",
-          "table": null
-        },
-        {
-          "id": "2a3ba248-bd4e-4dfc-884c-ce9b08327536",
-          "kind": "problem",
-          "title": "Capability Keeps Rising, But What Do You Actually Measure?",
-          "body": "Benchmarks saturate fast, and raw training compute is a weak proxy — most 2026 Claude models used under 1e26 FLOPs, yet capability still climbed sharply through RL and better data, not bigger pretraining runs.",
-          "bullets": [
-            "Many public benchmarks are already near ceiling for frontier models",
-            "Compute budgets don't explain why capability keeps jumping",
-            "Labs want a number regulators and rivals could watch without full internal access"
-          ],
-          "symbol": "questionmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "92a71072-46e1-43cf-a3f2-04c13c5469df",
-          "kind": "solution",
-          "title": "Loss Looks Great — Until You Check What It Misses",
-          "body": null,
-          "bullets": [
-            "Pretraining loss (perplexity) summarizes raw capability before any RL, and tracks reasonably well within a single lab",
-            "But GPT-4o and o1 had nearly identical loss (~0.904) while o1 scored far higher on capability (AECI 127 vs 142.5)",
-            "Large-scale RL moves capability a lot while barely moving loss — a loss-only cap would have blocked o3-era gains"
-          ],
-          "symbol": "chart.xyaxis.line",
-          "table": null
-        },
-        {
-          "id": "49f0634b-5161-4150-b322-32fa0b05d700",
-          "kind": "comparison",
-          "title": "Same Loss, Very Different Models",
-          "body": null,
-          "bullets": [
-            "GPT-4.5 had lower loss than o3 but also a lower capability score — loss and capability stop moving together once RL enters",
-            "Within Anthropic, Claude 3.5/3.6/3.7 Sonnet had near-identical loss but AECI scores of 130, 133, and 140"
-          ],
-          "symbol": "tablecells.fill",
-          "table": {
-            "headers": [
-              "Model",
-              "Pretraining loss",
-              "AECI capability score"
-            ],
-            "rows": [
-              [
-                "GPT-4o",
-                "~0.904",
-                "127"
-              ],
-              [
-                "OpenAI o1",
-                "~0.904",
-                "142.5"
-              ],
-              [
-                "OpenAI o3",
-                "~0.902",
-                "149"
-              ],
-              [
-                "GPT-4.5",
-                "~0.876",
-                "137"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "fdabc228-dc73-42dd-9e9e-2359db576a8a",
-          "kind": "architecture",
-          "title": "What Kaplan Proposes Instead: Stack the Signals",
-          "body": null,
-          "bullets": [
-            "Capability score after full training (ECI-style), not just raw pretraining loss",
-            "Automated misalignment audits on a 1-10 scale — Opus 5.5 scored 2.79, Fable 5.2 scored 2.67 (lower is better)",
-            "Evaluations of whether a model can evade its own monitors",
-            "How much a model accelerates AI R&D itself, and how much humans still gate that loop",
-            "Independent 'embedded evaluators' with employee-like access inside the lab"
-          ],
-          "symbol": "square.stack.3d.up.fill",
-          "table": null
-        },
-        {
-          "id": "5e6f3ce7-4db0-4ab1-ba11-11df35fb297d",
-          "kind": "example",
-          "title": "Where a Loss-Only Rule Would Have Gone Wrong",
-          "body": "If labs had frozen pretraining the moment loss crossed a line, GPT-4.5 — with lower loss than o3 — would have passed, while o3 — the far more capable, more scrutinized model — would have been blocked. The rule would have cleared the wrong model.",
-          "bullets": [],
-          "symbol": "xmark.octagon.fill",
-          "table": null
-        },
-        {
-          "id": "147ff715-c1d9-4ce0-bae1-2bc3e9c1c9e7",
-          "kind": "problem",
-          "title": "Pitfalls: Loss Can Be Gamed, and Capping It Isn't Free",
-          "body": null,
-          "bullets": [
-            "Labs can make loss look worse (odd schedules, auxiliary objectives) without weakening the model — loss is a floor on capability, not a ceiling",
-            "Capping pretraining while leaving RL uncapped could push labs toward many small, heavily RL-tuned models — which may be riskier, not safer",
-            "Chain-of-thought legibility is already 'somewhat worse' at Anthropic and reportedly more degraded at OpenAI's GPT-6 Astra — the tool used to monitor models is eroding too"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "24c7778a-10f8-4b70-9b45-47e995b81c5e",
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": null,
-          "bullets": [
-            "A single number — loss, compute, or even a capability score — isn't enough to safely pace frontier AI; Kaplan argues for a basket of metrics instead",
-            "Loss is a decent floor on capability (it rarely overstates it) but a poor ceiling (RL can blow past it invisibly)",
-            "Watch chain-of-thought legibility next — if models learn to reason less transparently, every one of these pacing ideas gets harder to trust"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "ff474ae0-cc05-418c-8e1b-57bfc00289ce",
-            "prompt": "Why can't pretraining loss alone safely gate frontier AI progress, per Kaplan?",
-            "options": [
-              "Because loss is too expensive to compute at scale",
-              "Because large-scale RL can sharply raise a model's capability while barely moving loss",
-              "Because only OpenAI publishes loss numbers",
-              "Because loss always decreases linearly with compute"
-            ],
-            "correctIndex": 1,
-            "explanation": "GPT-4o and o1 had almost identical pretraining loss (~0.904) but very different capability scores (127 vs 142.5) — the gap came entirely from RL, which loss doesn't capture."
-          },
-          {
-            "id": "f9dfdeea-235f-4316-8350-5c501cc72138",
-            "prompt": "In the GPT-4.5 vs o3 comparison, what made loss a misleading signal?",
-            "options": [
-              "GPT-4.5 had lower loss but also a lower capability score than o3",
-              "GPT-4.5 and o3 were trained on identical data",
-              "o3 had lower loss and lower capability than GPT-4.5",
-              "Loss wasn't measured for either model"
-            ],
-            "correctIndex": 0,
-            "explanation": "GPT-4.5 had the better (lower) loss score, yet o3 — with slightly worse loss — scored meaningfully higher on the AECI capability index. A loss-only cutoff would have picked the wrong model to trust less."
-          },
-          {
-            "id": "4e3b9156-7b8d-481f-8928-82680d1e68d1",
-            "prompt": "What does Kaplan propose combining with loss to pace AI development responsibly?",
-            "options": [
-              "Only the dollar cost of the training run",
-              "Capability scores, misalignment audits, monitor-evasion tests, and independent embedded evaluators",
-              "A fixed calendar schedule with no technical metrics",
-              "Public opinion polling on AI risk"
-            ],
-            "correctIndex": 1,
-            "explanation": "Kaplan's proposal stacks multiple signals — post-training capability (ECI-style), automated alignment audits, tests of whether a model can evade monitoring, and outside evaluators with real access — rather than relying on any single number."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "4cfe61b6-fc81-4f8f-bcfc-43dbe193a5c8",
-          "title": "Measuring model capabilities for pacing the frontier",
-          "url": "https://www.anthropic.com/news/measuring-capabilities-pacing-frontier"
-        }
-      ],
-      "id": "5786ee53-3aec-4fa9-bc49-dd10095559e5",
-      "publishedDate": "2026-12-14T12:36:52Z"
-    },
-    {
-      "title": "ReAct: Why AI Agents Think Before They Act",
-      "subtitle": "The simple loop — Thought, Action, Observation — that turned LLMs from talkers into doers.",
-      "category": "AI Agents",
-      "difficulty": "Intermediate",
-      "postKind": "concept",
-      "tags": [
-        "ai agents",
-        "react pattern",
-        "reasoning",
-        "tool use",
-        "llm agents",
-        "prompting"
-      ],
-      "estimatedMinutes": 4,
-      "heroSymbol": "figure.walk.motion",
-      "summary": "ReAct interleaves short bursts of reasoning with concrete actions and real observations, so an agent can correct course mid-task instead of committing to one long guess. It's the backbone pattern behind most modern tool-using agents.",
-      "slides": [
-        {
-          "id": "8f725ecd-48d0-4f53-85de-b6acfcbe4bd3",
-          "kind": "cover",
-          "title": "Two Ways an LLM Can Fail at a Task",
-          "body": null,
-          "bullets": [
-            "Pure reasoning (chain-of-thought): the model thinks hard, then commits to an answer — with no way to check its facts against the world",
-            "Pure acting: the model calls tools immediately with no plan — and compounds early mistakes"
-          ],
-          "symbol": "arrow.triangle.branch",
-          "table": null
-        },
-        {
-          "id": "f8c10fa2-926b-4d44-b59c-d73e4102715d",
-          "kind": "problem",
-          "title": "Reasoning Without Acting Hallucinates Quietly",
-          "body": "A model asked 'which of these two papers has more citations' can reason fluently about both — and still be confidently wrong, because it's working from memory, not a live source. Nothing in pure chain-of-thought forces a reality check.",
-          "bullets": [
-            "No feedback loop: an error in step 2 silently poisons steps 3 through 10",
-            "The model can't tell the difference between a fact it knows and one it's inventing"
-          ],
-          "symbol": "eye.slash.fill",
-          "table": null
-        },
-        {
-          "id": "afbacaf1-a29e-4faf-95b4-65a32387dfb1",
-          "kind": "solution",
-          "title": "The Fix: Thought → Action → Observation, Repeat",
-          "body": null,
-          "bullets": [
-            "Thought: a short note on what to do next and why — not a full essay, just enough to pick an action",
-            "Action: a concrete tool call — search, run code, read a file, query an API",
-            "Observation: the real result comes back and gets appended to context before the next Thought",
-            "The loop continues until the model emits a final answer grounded in what it actually observed"
-          ],
-          "symbol": "arrow.triangle.2.circlepath",
-          "table": null
-        },
-        {
-          "id": "e522840e-0d50-4416-897a-e263f6f909b0",
-          "kind": "architecture",
-          "title": "Why Interleaving Beats Either Extreme",
-          "body": null,
-          "bullets": [
-            "Reasoning narrows down WHAT to do next, so actions are targeted instead of random",
-            "Acting injects ground truth, so reasoning in later steps corrects itself instead of compounding a bad guess",
-            "Each step is short and auditable — you can see exactly where a task went off the rails"
-          ],
-          "symbol": "square.stack.3d.up.fill",
-          "table": null
-        },
-        {
-          "id": "9625c75c-a52b-460f-8b8f-6103f60dc1fd",
-          "kind": "example",
-          "title": "Worked Example: 'Is the restaurant on 5th still open tonight?'",
-          "body": "Thought: I should check current hours, not rely on memory. Action: call maps_search('restaurant name'). Observation: API returns 'Closed — permanently, as of Oct 2026.' Thought: the place closed; I should tell the user and suggest nearby alternatives. Action: call maps_search('similar restaurants near 5th'). Final answer is grounded in two real lookups, not a guess.",
-          "bullets": [],
-          "symbol": "fork.knife.circle.fill",
-          "table": null
-        },
-        {
-          "id": "c4b5a342-6777-4554-95f5-127d2da2bb14",
-          "kind": "comparison",
-          "title": "ReAct vs. the Two Extremes",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "Approach",
-              "Self-corrects mid-task?",
-              "Grounded in real data?",
-              "Easy to debug?"
-            ],
-            "rows": [
-              [
-                "Reasoning only (CoT)",
-                "No",
-                "No",
-                "Partially — you see the thoughts, not reality"
-              ],
-              [
-                "Acting only",
-                "No",
-                "Yes",
-                "Hard — no stated rationale per call"
-              ],
-              [
-                "ReAct (interleaved)",
-                "Yes",
-                "Yes",
-                "Yes — each step shows the why and the result"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "de59a61f-2035-425e-8962-8372ed58e4d5",
-          "kind": "problem",
-          "title": "When ReAct Is the Wrong Tool",
-          "body": null,
-          "bullets": [
-            "Simple, single-step lookups don't need a loop — it just adds latency and token cost for no benefit",
-            "Every extra Thought/Action/Observation round trip costs tokens and wall-clock time — tight loops can spiral on ambiguous tasks",
-            "If the tools themselves are unreliable or slow, the agent inherits that unreliability on every single step, not just once"
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "c460960c-2a76-427b-b077-1b2886939f7f",
-          "kind": "takeaways",
-          "title": "Takeaways",
-          "body": null,
-          "bullets": [
-            "ReAct = short reasoning + a real action + a real observation, on repeat, until there's enough grounded evidence to answer",
-            "It's not a model architecture — it's a prompting/orchestration pattern applicable to almost any tool-using agent",
-            "The core win is error correction: a bad assumption in step 2 gets caught by an observation in step 3, instead of poisoning the rest of the task"
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "da00a893-febb-41b7-b3fc-442f676049eb",
-            "prompt": "What does ReAct add to a plain chain-of-thought agent?",
-            "options": [
-              "A bigger context window",
-              "A loop where each reasoning step is followed by a real action and a real observation",
-              "A second LLM that double-checks the first one's math",
-              "A fixed list of allowed final answers"
-            ],
-            "correctIndex": 1,
-            "explanation": "Chain-of-thought alone just reasons in a vacuum. ReAct forces the model to act on its reasoning and read back a real observation before reasoning again, which is what lets it catch its own mistakes mid-task."
-          },
-          {
-            "id": "1ee8e393-a0bd-4455-821a-f75ea6363a9a",
-            "prompt": "Why can pure chain-of-thought reasoning fail silently?",
-            "options": [
-              "Because it runs too slowly to finish",
-              "Because it has no mechanism to check its claims against a live, external source of truth",
-              "Because it always refuses to answer factual questions",
-              "Because it requires a tool-calling API"
-            ],
-            "correctIndex": 1,
-            "explanation": "Without an action/observation step, the model has nothing but its own memory to reason from — it can sound completely confident about a fact that's wrong or outdated, with no built-in reality check."
-          },
-          {
-            "id": "6151d4ed-789a-4aaf-aecf-6d6c876b129d",
-            "prompt": "When is a ReAct-style loop the wrong choice?",
-            "options": [
-              "When the task is a single, simple lookup where the extra reasoning/action round trips just add latency and cost for no benefit",
-              "When the agent needs to call any external tool at all",
-              "When the task requires more than one step",
-              "When the user wants an explainable answer"
-            ],
-            "correctIndex": 0,
-            "explanation": "For a trivial single-step task, the Thought/Action/Observation loop is overhead, not insurance — the extra round trips burn tokens and time without giving the model a chance to meaningfully correct course."
-          }
-        ]
-      },
-      "references": [],
-      "id": "75a9daa4-d5c5-45fc-83c6-8a906fb5e59e",
-      "publishedDate": "2026-12-14T12:36:52Z"
     }
   ]
 }
