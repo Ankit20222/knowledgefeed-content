@@ -1,6 +1,390 @@
 {
   "posts": [
     {
+      "title": "Multi-Head Latent Attention: Shrinking the KV Cache Without Losing Quality",
+      "subtitle": "DeepSeek's trick for caching one compressed latent instead of a full key and value per head.",
+      "category": "LLMs",
+      "difficulty": "Advanced",
+      "postKind": "concept",
+      "tags": [
+        "attention",
+        "kv cache",
+        "inference optimization",
+        "deepseek",
+        "transformers"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "cpu",
+      "summary": "Multi-Head Latent Attention (MLA), introduced in DeepSeek-V2, compresses the keys and values of every attention head into one small shared latent vector instead of caching them in full. DeepSeek reported a 93.3% smaller KV cache and 5.76x higher max throughput than DeepSeek 67B, while matching or beating standard multi-head attention on quality — something GQA and MQA could not do.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "The KV Cache Is the Real Memory Bottleneck",
+          "body": "Every token an LLM generates has to keep a key and value vector, for every attention head, in GPU memory — for the entire conversation.",
+          "bullets": [
+            "Long context + many heads = the KV cache often outgrows the model's own weights",
+            "Standard multi-head attention (MHA) caches a full K and V per head, per layer, per token",
+            "Multi-Head Latent Attention (MLA) attacks this directly, from DeepSeek-V2 (2024)"
+          ],
+          "symbol": "tray.full",
+          "id": "93fe38eb-b595-4811-8016-91f061bee8d6",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "GQA and MQA Trade Quality for a Smaller Cache",
+          "body": "Before MLA, the standard fix was to make attention heads share keys and values.",
+          "bullets": [
+            "Multi-Query Attention (MQA): all heads share one K/V — smallest cache, biggest quality hit",
+            "Grouped-Query Attention (GQA): heads share K/V in small groups — a middle ground, still a quality tax",
+            "Both shrink the cache by reducing how much is cached per head, not by compressing what's cached"
+          ],
+          "symbol": "exclamationmark.triangle",
+          "id": "6165eccc-f79f-4e31-a944-7e55c6fe08b4",
+          "table": null
+        },
+        {
+          "kind": "concept",
+          "title": "MLA's Move: Compress K and V Into One Latent Vector",
+          "body": "Instead of caching separate keys and values per head, MLA jointly compresses them into a single low-rank latent vector, then reconstructs per-head K and V from it on the fly at inference.",
+          "bullets": [
+            "Only the compressed latent (dimension d_c) gets cached — not per-head K/V",
+            "Each layer caches roughly d_c values per token instead of (num_heads × head_dim × 2)",
+            "Queries are also low-rank compressed, mainly to cut activation memory during training"
+          ],
+          "symbol": "arrow.down.right.and.arrow.up.left.circle",
+          "id": "8b22b279-c2a3-410b-9602-9f28e3b94a51",
+          "table": null
+        },
+        {
+          "kind": "architecture",
+          "title": "The RoPE Problem: Position Info Doesn't Compress Cleanly",
+          "body": "Rotary position embeddings (RoPE) rotate keys based on position — but rotating a compressed latent breaks the compression trick (the rotation matrix can't be absorbed into the weights).",
+          "bullets": [
+            "MLA's fix: decouple positional info from content — cache one small extra RoPE key per token separately",
+            "The bulk of the cache (the content latent) stays rotation-free and fully compressed",
+            "This decoupling is why MLA can compress aggressively without discarding position information"
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "id": "ebceb794-0a35-4369-bef2-65747da7f3c0",
+          "table": null
+        },
+        {
+          "kind": "comparison",
+          "title": "What DeepSeek-V2 Actually Measured",
+          "body": "Reported against DeepSeek 67B (a dense MHA model) in the DeepSeek-V2 technical report:",
+          "table": {
+            "headers": [
+              "Method",
+              "Cache per token",
+              "Quality vs. MHA"
+            ],
+            "rows": [
+              [
+                "MHA (baseline)",
+                "Full K+V, every head",
+                "Baseline"
+              ],
+              [
+                "MQA",
+                "1 shared K+V",
+                "Clearly worse"
+              ],
+              [
+                "GQA",
+                "K+V per group",
+                "Worse, smaller gap"
+              ],
+              [
+                "MLA (DeepSeek-V2)",
+                "1 compressed latent + small RoPE key",
+                "Matches or beats MHA"
+              ]
+            ]
+          },
+          "symbol": "chart.bar.xaxis",
+          "id": "3542c92a-358d-4388-a187-f48c64861f47",
+          "bullets": []
+        },
+        {
+          "kind": "example",
+          "title": "Worked Example: Why This Matters at Serving Time",
+          "body": "DeepSeek-V2 vs. DeepSeek 67B, same serving stack:",
+          "bullets": [
+            "KV cache per token: cut by 93.3%",
+            "Maximum generation throughput: 5.76x higher",
+            "In practice, this is what lets you serve far longer contexts or far more concurrent requests on the same GPU memory"
+          ],
+          "symbol": "bolt",
+          "id": "9d5d09d2-9c5d-407d-8587-99f3aa8935eb",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "When MLA Isn't the Obvious Choice",
+          "body": "MLA is powerful, but it's not a free drop-in replacement for existing MHA checkpoints.",
+          "bullets": [
+            "It must be trained in from the start (or the model substantially adapted) — you can't bolt it onto an existing MHA checkpoint cheaply",
+            "Efficient inference needs a 'weight absorption' trick to avoid ever materializing full per-head K/V — nontrivial to implement correctly",
+            "It's not the final word either: reporting suggests DeepSeek-V4 moved away from MLA toward a hybrid of sparse and heavily-compressed attention variants"
+          ],
+          "symbol": "xmark.circle",
+          "id": "2e8df2fb-de4a-40dc-ad0c-dd7ff5ffd6d1",
+          "table": null
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Core Idea, in One Line",
+          "body": "MLA shows that KV cache size and attention quality aren't forced into a tradeoff — if you compress intelligently (and handle position encoding separately), you can shrink the cache by ~90%+ and still match full multi-head attention.",
+          "bullets": [
+            "GQA/MQA save memory by sharing heads; MLA saves memory by compressing content",
+            "The decoupled RoPE key is the detail that makes the compression actually work",
+            "Expect future architectures to keep iterating on this idea rather than settling on it as final"
+          ],
+          "symbol": "checkmark.seal",
+          "id": "ea4fdc0b-3d91-49f3-abff-572eb15bbc42",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "What does Multi-Head Latent Attention (MLA) cache differently from standard multi-head attention?",
+            "options": [
+              "It caches nothing and recomputes everything each step",
+              "It caches a single compressed latent vector per token instead of a full key and value per head",
+              "It caches twice as much data for redundancy",
+              "It only caches the query vectors"
+            ],
+            "correctIndex": 1,
+            "explanation": "MLA jointly compresses the keys and values into one low-rank latent vector per token, and reconstructs per-head K/V from it at inference time — that's the entire source of its memory savings.",
+            "id": "3c25f325-162e-43d0-b715-c0acc2c79273"
+          },
+          {
+            "prompt": "Why can't RoPE position encoding be applied directly to MLA's compressed latent?",
+            "options": [
+              "RoPE only works on queries, never on keys",
+              "RoPE's rotation can't be absorbed into the compression weights, so it would break the compressed representation",
+              "RoPE requires floating point 64-bit precision",
+              "RoPE was never designed for transformers"
+            ],
+            "correctIndex": 1,
+            "explanation": "The whole point of MLA's compression is that per-head keys can be reconstructed from the latent via a fixed linear transform. Rotating by position (RoPE) doesn't commute with that transform, so MLA decouples it: a small, separately-cached RoPE key carries position info while the compressed latent stays rotation-free.",
+            "id": "28018c0b-9b9d-4a0d-acf4-46c7226a79c1"
+          },
+          {
+            "prompt": "How did DeepSeek-V2's KV cache and throughput compare to DeepSeek 67B (a dense MHA model)?",
+            "options": [
+              "93.3% smaller KV cache and 5.76x higher maximum generation throughput",
+              "Same cache size but 2x slower",
+              "50% smaller cache with a noticeable quality drop",
+              "No measurable difference"
+            ],
+            "correctIndex": 0,
+            "explanation": "DeepSeek reported a 93.3% reduction in KV cache size and 5.76x higher max generation throughput versus DeepSeek 67B — while matching or exceeding MHA-level quality, which GQA/MQA could not do.",
+            "id": "49bd09f2-b379-4560-9c4c-e76270fae20a"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model",
+          "url": "https://arxiv.org/abs/2405.04434",
+          "id": "a6036f89-9900-4509-a0d6-9cfacab20423"
+        }
+      ],
+      "id": "dbaab3c6-7ac6-412d-ad1b-f41bd151e141",
+      "publishedDate": "2026-12-22T00:36:45Z"
+    },
+    {
+      "title": "Claude Opus 5.6 and Sonnet 5.6: Same Price, Bigger Jump",
+      "subtitle": "Opus closes the gap on long-horizon agentic work; Sonnet gets the biggest single-version jump Anthropic has shipped.",
+      "category": "AI Innovations",
+      "difficulty": "Intermediate",
+      "postKind": "release",
+      "tags": [
+        "anthropic",
+        "claude",
+        "llm release",
+        "agentic coding",
+        "ai safety"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "sparkles",
+      "summary": "Anthropic shipped Claude Opus 5.6 and Sonnet 5.6 on Dec 21, 2026, at the same price as their 5.5 predecessors. Opus 5.6 posts the biggest agentic-coding and tool-use gains of any Opus update yet, while Sonnet 5.6 nearly doubles several benchmark scores — but Anthropic also throttled its own release and added new safety redirects for biology and pretraining-research queries.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "Two New Claude Models, Zero Price Increase",
+          "body": "Anthropic released Claude Opus 5.6 and Claude Sonnet 5.6 on December 21, 2026 — both priced identically to their 5.5 predecessors.",
+          "bullets": [
+            "Opus 5.6: $4/M input, $20/M output tokens — unchanged from Opus 5.5",
+            "Sonnet 5.6: $2/M input, $10/M output — half of Opus, same as Sonnet 5.5",
+            "Live on Claude's own platform, AWS, Google Cloud, and Microsoft Foundry"
+          ],
+          "symbol": "sparkles",
+          "id": "2ed45e67-212b-43a7-a74c-0289711f8a7f",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "Opus 5.5 Was Losing Ground on Long-Horizon Tasks",
+          "body": "On agentic, multi-step benchmarks, Opus 5.5 was falling behind — not on raw knowledge, but on sustained tool use and self-correction.",
+          "bullets": [
+            "AutomationBench 1.5: Opus 5.5 scored just 27%, while Gemini 4 Neon hit 71%",
+            "On a virtual-Linux-desktop task, Opus 5.5 couldn't finish within a 10-minute budget in any of 5 tries",
+            "Sonnet 5.5 missed 44 of 1,048 slide-deck edits in an internal accuracy test"
+          ],
+          "symbol": "exclamationmark.triangle",
+          "id": "ec17b166-55e0-4b1a-a04d-97229e8512ee",
+          "table": null
+        },
+        {
+          "kind": "solution",
+          "title": "Opus 5.6 Reads Deeper and Checks Its Own Work More",
+          "body": "Anthropic frames the core change as Opus 5.6 being more conscientious: it re-reads sources, verifies claims, and has markedly better vision and spatial reasoning for charts, UI, and 3D.",
+          "bullets": [
+            "Sonnet 5.6 gets a larger single-version jump: 'greatly improved intelligence,' more dependable on high-volume work",
+            "Both models keep thinking always-on — the API now errors if you try to disable it",
+            "Rolling out inside Claude Duet (proactive agent) and a new Claude 3D Builds artifact type"
+          ],
+          "symbol": "wrench.and.screwdriver",
+          "id": "4d20c213-3ce4-48a5-8509-dd9589073fa5",
+          "table": null
+        },
+        {
+          "kind": "comparison",
+          "title": "The Agentic Gap Actually Closed",
+          "body": "Head-to-head benchmark deltas, Opus 5.6 vs. its own predecessor and the competition:",
+          "table": {
+            "headers": [
+              "Benchmark",
+              "Opus 5.5",
+              "Opus 5.6",
+              "Best competitor"
+            ],
+            "rows": [
+              [
+                "FrontierCode 2.0 (agentic coding)",
+                "47.3%",
+                "57.6%",
+                "Fable 5.2: 50.2%"
+              ],
+              [
+                "AutomationBench 1.5",
+                "27.0%",
+                "63.0%",
+                "Gemini 4 Neon: 71.0%"
+              ],
+              [
+                "BenchCAD 2.1 (with tools)",
+                "65.3%",
+                "91.4%",
+                "Fable 5.2: 83.5%"
+              ],
+              [
+                "RoboDojo Sim (self-run)",
+                "39.4%",
+                "82.2%",
+                "GPT-6.3 Astra: 75.5%"
+              ]
+            ]
+          },
+          "symbol": "chart.bar.xaxis",
+          "id": "0ab5cb82-b18b-4f76-b214-40694f6f1d9f",
+          "bullets": []
+        },
+        {
+          "kind": "example",
+          "title": "Worked Example: Finding Vulnerabilities Faster",
+          "body": "External tester Wakefield ran both models on the same vulnerability-discovery task with identical access.",
+          "bullets": [
+            "Opus 5.5 found 46% of known vulnerabilities in the test set",
+            "Opus 5.6 found 75.4% — but also raised more false positives, a real tradeoff",
+            "Separately, Opus 5.6 booted a virtual Linux desktop in 35 seconds vs. 2 minutes for Opus 5.5"
+          ],
+          "symbol": "magnifyingglass",
+          "id": "66a97519-d90f-4a85-b208-48764cfec88b",
+          "table": null
+        },
+        {
+          "kind": "problem",
+          "title": "Not a Pure Upgrade — and Safety Got Stricter",
+          "body": "Two real caveats: a narrow regression, and new self-imposed limits on what Opus 5.6 is allowed to help with.",
+          "bullets": [
+            "Sonnet 5.6 actually scored lower than Sonnet 5.5 on Terminal-Bench 4.1: 67.9% vs 68.8%",
+            "Opus 5.6 now meets Anthropic's CB-2 biosecurity threshold, so flagged biology requests redirect to the older Opus 5",
+            "A new classifier reroutes LLM-pretraining-research queries (tokenizers, architectures, scaling) away from Opus 5.6 — Anthropic estimates under 0.1% of sessions"
+          ],
+          "symbol": "lock.shield",
+          "id": "80c4d42b-dbb4-4e2f-8266-5ba24dd403b4",
+          "table": null
+        },
+        {
+          "kind": "takeaways",
+          "title": "What to Actually Remember",
+          "body": "The headline isn't a new price tier or a bigger context window — it's that both models got meaningfully more reliable at long, multi-step work, at unchanged cost.",
+          "bullets": [
+            "Same price as 5.5 for both models — the upgrade is 'free' if you're already paying for Opus/Sonnet",
+            "Sonnet 5.6 narrowed the gap to Opus on several benchmarks, making it the better default for cost-sensitive agentic work",
+            "Opus 5.6's extra capability came with extra safety gating — read the fine print if your use case touches biosecurity or ML research"
+          ],
+          "symbol": "checkmark.seal",
+          "id": "1b11a57a-83a3-4ab4-9b31-32bd732289ff",
+          "table": null
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "How does Claude Opus 5.6's pricing compare to Opus 5.5?",
+            "options": [
+              "It's identical: $4/M input, $20/M output tokens",
+              "It's 20% cheaper per token",
+              "It's priced per-request instead of per-token",
+              "It's double the price for the capability gain"
+            ],
+            "correctIndex": 0,
+            "explanation": "Anthropic kept Opus 5.6 at the exact same $4/$20 per-million-token pricing as Opus 5.5 — the capability jump came at no extra cost to API users.",
+            "id": "863591dc-dbfb-4953-a7f8-710fe2380689"
+          },
+          {
+            "prompt": "What happened to Sonnet 5.6 on the Terminal-Bench 4.1 benchmark specifically?",
+            "options": [
+              "It matched Sonnet 5.5 exactly",
+              "It scored slightly lower than Sonnet 5.5 (67.9% vs 68.8%)",
+              "It scored double Sonnet 5.5",
+              "It wasn't tested on that benchmark"
+            ],
+            "correctIndex": 1,
+            "explanation": "Despite big gains elsewhere, Sonnet 5.6 posted a small regression on Terminal-Bench 4.1 — a reminder that version bumps aren't uniformly better across every benchmark.",
+            "id": "863a09ca-35a0-47ed-a584-68d8a9ceccf5"
+          },
+          {
+            "prompt": "Why does Opus 5.6 redirect some biology-related requests to the older Opus 5 model?",
+            "options": [
+              "Opus 5 is cheaper to run for simple queries",
+              "Opus 5.6 now meets Anthropic's CB-2 biosecurity capability threshold, triggering extra safeguards",
+              "Opus 5.6 has no biology training data",
+              "It's a temporary bug Anthropic plans to fix"
+            ],
+            "correctIndex": 1,
+            "explanation": "Crossing the CB-2 threshold means Opus 5.6 is capable enough in biology that Anthropic's safety policy requires flagged requests to be rerouted to a model with lighter capability in that domain, rather than answered directly.",
+            "id": "f5d9ab17-fab0-47a3-b06d-a92255695a7d"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "Introducing Claude Opus 5.6 and Claude Sonnet 5.6 — Anthropic",
+          "url": "https://www.anthropic.com/news/claude-opus-5-6",
+          "id": "362013d4-e535-4daa-b764-910e085d2b84"
+        }
+      ],
+      "id": "ce99ea46-3daf-4b94-8c8b-f78a1a14159d",
+      "publishedDate": "2026-12-22T00:36:45Z"
+    },
+    {
       "title": "Semantic Caching: Skipping Repeat LLM Calls",
       "subtitle": "Cache by meaning, not exact text — and watch your LLM bill and latency drop",
       "category": "LLMs",
@@ -10703,381 +11087,6 @@
           "id": "d0bdade5-57c8-4087-87e0-a38698ce4a43",
           "title": "Claude Fable 5.2 and Mythos 5.2 — Anthropic",
           "url": "https://www.anthropic.com/claude-fable-and-mythos-5-2"
-        }
-      ]
-    },
-    {
-      "id": "7b1dc6ef-ed90-44e6-84a5-d29b861bb2bd",
-      "title": "HNSW: How Vector Databases Find Nearest Neighbors Fast",
-      "subtitle": "The graph structure behind sub-millisecond similarity search in every RAG pipeline you've used",
-      "category": "RAG",
-      "difficulty": "Advanced",
-      "postKind": "concept",
-      "tags": [
-        "hnsw",
-        "vector search",
-        "rag",
-        "embeddings",
-        "ann search"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "point.3.connected.trianglepath.dotted",
-      "publishedDate": "2026-12-15T00:37:48Z",
-      "summary": "Hierarchical Navigable Small World (HNSW) graphs are what let vector databases return the nearest neighbors of a query embedding in milliseconds instead of seconds, by trading a small amount of recall for a huge speedup over brute-force comparison. Understanding its layered-graph structure explains both why RAG retrieval is fast and why deleting or updating vectors is awkward.",
-      "body": null,
-      "slides": [
-        {
-          "id": "7ace5512-e823-4041-b200-4bb085ac357a",
-          "kind": "cover",
-          "title": "Why RAG Retrieval Doesn't Feel Slow",
-          "body": "Every time a RAG system embeds your query and 'searches the vector store,' something has to compare that vector against millions of stored ones — and return an answer before you'd notice. HNSW is the graph structure that makes that practical.",
-          "bullets": [],
-          "symbol": "bolt.fill",
-          "table": null
-        },
-        {
-          "id": "5cfa4fc3-91ee-471f-a3ee-1ad52945b715",
-          "kind": "problem",
-          "title": "Brute-Force Nearest-Neighbor Search Doesn't Scale",
-          "body": null,
-          "bullets": [
-            "Exact k-nearest-neighbor search means comparing your query vector against every stored vector — O(n) comparisons, each costing O(d) work for a d-dimensional embedding.",
-            "At 10 million chunks with 1536-dimension embeddings (typical for modern embedding models), that's over 15 billion multiply-adds per single query.",
-            "Running that per query, for every user, every request, simply doesn't fit a real-time RAG latency budget — you'd be looking at seconds per query, not milliseconds.",
-            "The fix most production vector databases (pgvector, Pinecone, Weaviate, Qdrant, FAISS) use is approximate nearest neighbor (ANN) search — and HNSW is the dominant algorithm behind it."
-          ],
-          "symbol": "tortoise.fill",
-          "table": null
-        },
-        {
-          "id": "2db2f3b8-11f2-44d3-870e-eda6147760f8",
-          "kind": "solution",
-          "title": "A Graph You Navigate, Not a List You Scan",
-          "body": null,
-          "bullets": [
-            "HNSW (Malkov & Yashunin) builds a multi-layer graph where each vector is a node. The top layer is sparse, with long-range links; each lower layer gets denser, and the bottom layer contains every vector.",
-            "A search starts at an entry point in the sparsest top layer, greedily walks to whichever neighbor is closest to the query, then drops down a layer and repeats — like using highways to get close, then local streets to arrive exactly.",
-            "Two parameters set at build time control the whole quality/cost tradeoff: M (how many neighbors each node connects to — bigger M means better recall but more memory) and efConstruction (how thorough the graph-building search is — bigger means a better graph but slower indexing).",
-            "A third parameter, efSearch (or `ef`), is tuned per query at search time: higher ef explores more candidates before stopping, trading latency for recall without rebuilding anything."
-          ],
-          "symbol": "point.topleft.down.curvedto.point.bottomright.up",
-          "table": null
-        },
-        {
-          "id": "e33b8a2b-cce1-4314-bee7-eeb22eff0051",
-          "kind": "example",
-          "title": "Tuning ef in a Real RAG Pipeline",
-          "body": "A support-docs RAG system with 50M embedded chunks needs the top-8 most relevant chunks per query.",
-          "bullets": [
-            "With efSearch set low (fast but shallow), the system might return answers in ~5ms but occasionally miss a genuinely better chunk that was just slightly off the greedy path.",
-            "Raising efSearch widens the candidate set the algorithm checks before stopping — latency climbs toward 15-20ms, but the odds of the true top-8 being found go up.",
-            "Because efSearch is a per-query knob, a team can serve cheap, low-stakes queries at low ef and route high-stakes ones (e.g., a compliance question) through a higher-ef pass — without touching the index.",
-            "This is the lever most RAG performance tuning actually pulls: not a different algorithm, just a different ef."
-          ],
-          "symbol": "slider.horizontal.3",
-          "table": null
-        },
-        {
-          "id": "bb9aa31a-c859-4d0a-a554-847566838705",
-          "kind": "comparison",
-          "title": "HNSW vs. the Alternatives",
-          "body": null,
-          "bullets": [],
-          "symbol": null,
-          "table": {
-            "headers": [
-              "Approach",
-              "Query speed at scale",
-              "Recall",
-              "Main catch"
-            ],
-            "rows": [
-              [
-                "Brute-force (flat) scan",
-                "Slow — O(n)",
-                "Exact (100%)",
-                "Unusable past a few hundred thousand vectors"
-              ],
-              [
-                "HNSW graph",
-                "Fast — sub-linear, near O(log n)",
-                "Approximate, tunable via ef",
-                "Extra memory for graph edges; awkward deletes"
-              ],
-              [
-                "IVF + Product Quantization",
-                "Fast, very memory-efficient",
-                "Approximate, usually lower than HNSW at same speed",
-                "Needs a training/clustering step; coarser recall"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "9676157d-ce06-4656-b712-c5e02d2f2d42",
-          "kind": "problem",
-          "title": "Where HNSW Gets Awkward",
-          "body": null,
-          "bullets": [
-            "It's approximate by design — some fraction of true nearest neighbors can be missed, which matters for precision-critical retrieval (e.g., legal or medical RAG) more than for casual Q&A.",
-            "The graph's edges cost real memory on top of the raw vectors — commonly 1.5-2x the memory of the embeddings alone, which matters a lot once you're in the hundreds of millions of vectors.",
-            "Deleting a vector isn't a clean removal: other nodes' neighbor lists still point to it, so most systems either tombstone-and-filter deleted entries or periodically rebuild rather than truly delete in place.",
-            "If your dataset is small (tens of thousands of vectors) or you need guaranteed exact results, brute-force or an exact index is simpler and the performance gap doesn't matter yet."
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "3019d3d5-de43-4454-8d17-8859bc1add92",
-          "kind": "takeaways",
-          "title": "The Takeaway",
-          "body": null,
-          "bullets": [
-            "HNSW turns nearest-neighbor search from an O(n) scan into a layered-graph walk that's close to O(log n) — the reason RAG retrieval feels instant.",
-            "M and efConstruction are build-time knobs (graph quality and memory); efSearch is a search-time knob you can tune per query without rebuilding the index.",
-            "The tradeoff is approximation, extra memory for graph edges, and awkward deletes — know these before you pick HNSW for a workload with strict recall or heavy churn.",
-            "When exactness matters more than speed, or your corpus is small, skip the graph and just scan."
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "bb40c214-4d7b-4834-a408-6f4d8769cd71",
-            "prompt": "What does HNSW trade away to make nearest-neighbor search fast at scale?",
-            "options": [
-              "Query flexibility",
-              "Exactness — it returns approximate, not guaranteed, nearest neighbors",
-              "Support for high-dimensional embeddings",
-              "The ability to add new vectors"
-            ],
-            "correctIndex": 1,
-            "explanation": "HNSW is an approximate nearest neighbor (ANN) method: by walking a graph instead of scanning every vector, it can miss some true nearest neighbors in exchange for sub-linear query time."
-          },
-          {
-            "id": "8e23d276-0ccf-4eac-be89-da944260e8c9",
-            "prompt": "What does raising the efSearch parameter at query time do?",
-            "options": [
-              "Rebuilds the entire graph index",
-              "Increases how many candidates are explored before stopping, trading latency for better recall",
-              "Reduces the memory footprint of the index",
-              "Deletes stale vectors automatically"
-            ],
-            "correctIndex": 1,
-            "explanation": "efSearch is tuned per query, not at build time. A higher value makes the greedy search check more candidates before returning results, improving recall at the cost of latency — no index rebuild required."
-          },
-          {
-            "id": "4c58a6cc-a8bf-41c6-940b-3cb84ed0b183",
-            "prompt": "Why is deleting a vector from an HNSW index awkward?",
-            "options": [
-              "HNSW indexes are read-only by design",
-              "Other nodes' graph edges still reference the deleted node, so it usually needs to be tombstoned/filtered or the index periodically rebuilt",
-              "Deleting a vector requires re-embedding the entire dataset",
-              "HNSW stores vectors in immutable blockchain-style blocks"
-            ],
-            "correctIndex": 1,
-            "explanation": "Because nodes are linked to each other for graph traversal, removing one cleanly would require re-wiring every neighbor that pointed to it. In practice, systems mark deleted entries and filter them at query time, then rebuild periodically."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "4422275c-ae45-4844-88c1-7b23eb82bc40",
-          "title": "Efficient and Robust Approximate Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs",
-          "url": "https://arxiv.org/abs/1603.09320"
-        }
-      ]
-    },
-    {
-      "id": "71f77c3f-8404-4f10-a828-71dc12deb66e",
-      "title": "Qwen-SVG: One Code File Holds Image, Video, Text, Audio",
-      "subtitle": "Qwen's new model skips latent tensors entirely and generates every modality as editable SVG code",
-      "category": "AI Innovations",
-      "difficulty": "Intermediate",
-      "postKind": "paper",
-      "tags": [
-        "multimodal",
-        "qwen",
-        "generative ai",
-        "svg",
-        "code generation"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "chevron.left.forwardslash.chevron.right",
-      "publishedDate": "2026-12-14T18:36:32Z",
-      "summary": "Qwen-SVG, from Alibaba's Qwen team, generates images, video, text, and audio as a single piece of executable SVG-style code instead of opaque latent tensors. Because the output is literal markup and numbers, every pixel, frame, and sound is readable and hand-editable after the fact — a genuinely different take on unifying multimodal generation.",
-      "body": null,
-      "artPrompt": null,
-      "slides": [
-        {
-          "id": "aefab933-708e-485a-b9c7-c1428eb99381",
-          "kind": "cover",
-          "title": "What If Every Modality Were Just... Code?",
-          "body": "Qwen-SVG (arXiv:2612.15631) represents images, video, text, and audio as one shared format: executable SVG-style markup. No separate latent space per modality — just code that a renderer and a small JS decoder turn into pixels and sound.",
-          "bullets": [],
-          "symbol": "sparkles",
-          "table": null
-        },
-        {
-          "id": "baf3c17f-54cc-45f9-a1f0-ee9de68be8d1",
-          "kind": "problem",
-          "title": "Multimodal Models Usually Hide Their Output From You",
-          "body": null,
-          "bullets": [
-            "A diffusion model's output is a grid of pixel values; a video model's is a tensor of frames. Neither is something a person can open in a text editor and tweak.",
-            "Stitching image, video, text, and audio generation together usually means bolting separate specialized models together, each with its own latent space and its own quirks.",
-            "That makes outputs opaque and hard to edit: changing one shape in a generated image means re-running the whole model, not nudging a parameter.",
-            "Qwen-SVG's bet: if every modality is encoded as readable, executable code, editability and interoperability come for free."
-          ],
-          "symbol": "questionmark.circle.fill",
-          "table": null
-        },
-        {
-          "id": "81ac0963-ed33-47b3-a986-387309e40bff",
-          "kind": "solution",
-          "title": "Four Sub-Systems, One Shared Code Format",
-          "body": null,
-          "bullets": [
-            "CodeImage: builds pictures from SVG primitives — <path>, basic shapes, <linearGradient>, grouped with <g>.",
-            "CodeVideo: adds motion on top of CodeImage using <animateTransform> or CSS @keyframes — the video IS the animated SVG.",
-            "CodeLanguage: lays out text with <text> for typesetting, or traces letterforms as vector <path> outlines for calligraphy-style rendering.",
-            "CodeAudio: the most novel piece — sound is stored as quantized cosine coefficients via a custom transform (C-DCT, based on the MDCT) plus a noise envelope, then a JavaScript decoder synthesizes the actual waveform at runtime."
-          ],
-          "symbol": "square.stack.3d.up.fill",
-          "table": null
-        },
-        {
-          "id": "339ee4a0-6f85-41aa-8710-eb9e06da6881",
-          "kind": "example",
-          "title": "107 Lines of Code, 73,168 Audio Samples",
-          "body": "The paper's CodeAudio demo reconstructs Mandarin speech entirely from code.",
-          "bullets": [
-            "107 lines of SVG-style code decode into 73,168 raw audio samples at a 16 kHz sample rate — the whole clip is a textual, inspectable score, not a black-box waveform.",
-            "The underlying transform uses a 64 ms analysis window with a 32 ms hop for the speech example — classic signal-processing parameters, just expressed as editable markup instead of a hidden model activation.",
-            "A separate clarinet waltz demo shows the kind of edit this unlocks: nudge one window's gain by -20 dB, or change one frequency bin's magnitude, and the sound changes predictably — no re-prompting, no re-running a diffusion process.",
-            "The capstone demo renders a full scene (a Doraemon tea-drinking moment) combining CodeImage, CodeVideo, CodeLanguage, and CodeAudio in one SVG file with sound synced to motion."
-          ],
-          "symbol": "waveform",
-          "table": null
-        },
-        {
-          "id": "36fd6222-a234-42fc-96ee-b48dbc4f0ccd",
-          "kind": "comparison",
-          "title": "Latent Tensors vs. Executable Code",
-          "body": null,
-          "bullets": [],
-          "symbol": "tablecells",
-          "table": {
-            "headers": [
-              "",
-              "Typical diffusion/latent models",
-              "Qwen-SVG's code representation"
-            ],
-            "rows": [
-              [
-                "What's actually output",
-                "Pixel grids / tensors",
-                "Readable SVG-style markup + numeric coefficients"
-              ],
-              [
-                "Can you hand-edit it?",
-                "No — must re-run the model",
-                "Yes — edit a tag, coefficient, or keyframe directly"
-              ],
-              [
-                "Modality handling",
-                "Separate model/latent space per modality",
-                "One code format spans image, video, text, audio"
-              ],
-              [
-                "Best fit",
-                "Photorealistic, high-fidelity rendering",
-                "Vector-style, editable, composable multimodal content"
-              ]
-            ]
-          }
-        },
-        {
-          "id": "abb4fc86-ffbf-4a68-bcc7-68cb24b34171",
-          "kind": "problem",
-          "title": "Where This Approach Actually Struggles",
-          "body": null,
-          "bullets": [
-            "The project's own materials report no quantitative benchmarks against specialized diffusion, video, or TTS models — the demos show the idea works, not that it beats the state of the art on fidelity.",
-            "SVG-style vector primitives are a natural fit for flat illustration, UI graphics, and calligraphy — they are not built for photorealistic texture or complex physical video.",
-            "Audio via quantized cosine coefficients is clever but still a lossy, coarse representation next to a modern neural codec built purely to maximize perceptual audio quality.",
-            "Treat Qwen-SVG as evidence for a unifying idea (code as a shared multimodal substrate), not yet as a drop-in replacement for best-in-class single-modality generators."
-          ],
-          "symbol": "exclamationmark.triangle.fill",
-          "table": null
-        },
-        {
-          "id": "2dbaea42-ebe8-44da-b436-20be5805bbc3",
-          "kind": "takeaways",
-          "title": "Code as a Universal, Editable Multimodal Format",
-          "body": null,
-          "bullets": [
-            "Qwen-SVG generates image, video, text, and audio as one shared executable code format instead of separate opaque latents.",
-            "CodeImage/CodeVideo/CodeLanguage reuse familiar SVG primitives; CodeAudio stores sound as cosine coefficients decoded by a small JS synthesizer.",
-            "The payoff is editability and composability: every output is a text file you can open, tweak one value in, and re-render instantly.",
-            "The tradeoff is fidelity: no published benchmarks yet, and vector-style code is a poor fit for photorealistic or highly complex content."
-          ],
-          "symbol": "checkmark.seal.fill",
-          "table": null
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "2966e441-291d-4d70-9b77-47cf542b4ca5",
-            "prompt": "What is the core idea behind Qwen-SVG?",
-            "options": [
-              "A faster diffusion sampler for images only",
-              "Representing image, video, text, and audio as one shared, executable SVG-style code format",
-              "A new tokenizer that compresses video frames",
-              "A reinforcement-learning method for text-to-speech"
-            ],
-            "correctIndex": 1,
-            "explanation": "Qwen-SVG's whole premise is unifying multiple modalities under one code representation — SVG markup for visuals/text, and cosine-coefficient code for audio — rather than using separate latent spaces per modality."
-          },
-          {
-            "id": "846aff85-06d0-4a96-8612-001e7e998ceb",
-            "prompt": "How does Qwen-SVG's CodeAudio component store sound?",
-            "options": [
-              "As a raw uncompressed waveform embedded in XML",
-              "As quantized cosine coefficients (via a custom C-DCT transform) plus a noise envelope, decoded by JavaScript",
-              "As a spectrogram image rendered with CodeImage",
-              "It doesn't support audio generation"
-            ],
-            "correctIndex": 1,
-            "explanation": "CodeAudio encodes sound as quantized cosine-transform coefficients and a noise envelope — a compact, editable numeric code — then a JavaScript decoder synthesizes the actual waveform at render time."
-          },
-          {
-            "id": "4088150c-bd63-4219-b659-562c83d48183",
-            "prompt": "What's the clearest current limitation of Qwen-SVG, per the paper's own materials?",
-            "options": [
-              "It only works for black-and-white images",
-              "It can't generate text at all",
-              "No published quantitative benchmarks against specialized diffusion/video/audio models, and vector code is a poor fit for photorealism",
-              "It requires a GPU cluster larger than any other model"
-            ],
-            "correctIndex": 2,
-            "explanation": "The demos show the unifying idea works, but there's no head-to-head benchmark against dedicated state-of-the-art generators yet, and SVG-style code is inherently better suited to vector/editable content than photoreal imagery or complex video."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "25c78a87-3582-47af-ace6-a1fb27e07e77",
-          "title": "Qwen-SVG: Unified Vision-Language-Audio Generation via Pure Code Representation (arXiv:2612.15631)",
-          "url": "https://arxiv.org/abs/2612.15631"
-        },
-        {
-          "id": "404a17ff-349a-497c-ba3a-c309a887e87d",
-          "title": "QwenLM/Qwen-SVG on GitHub",
-          "url": "https://github.com/QwenLM/Qwen-SVG"
         }
       ]
     }
