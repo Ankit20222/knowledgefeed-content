@@ -1,6 +1,198 @@
 {
   "posts": [
     {
+      "title": "Function Calling: How LLMs Actually Invoke Tools",
+      "subtitle": "No magic — just a JSON schema, a structured reply, and a result fed back in",
+      "category": "AI Agents",
+      "difficulty": "Intermediate",
+      "postKind": "concept",
+      "tags": [
+        "function calling",
+        "tool use",
+        "json schema",
+        "ai agents",
+        "structured output"
+      ],
+      "estimatedMinutes": 5,
+      "heroSymbol": "wrench.and.screwdriver.fill",
+      "summary": "Function calling lets an LLM request a tool by name with structured arguments instead of free text, and the host code — not the model — actually executes it. The loop is simple: describe tools as JSON Schema, let the model emit a structured call, run it yourself, and feed the result back as a new message. Most agent failures trace back to schema design and validation, not the model's reasoning.",
+      "slides": [
+        {
+          "kind": "cover",
+          "title": "The Model Never Touches Your API",
+          "body": "When an LLM 'calls a tool,' it isn't executing anything. It's emitting a structured message — a name and a JSON object of arguments — that your code intercepts, validates, and runs. The model is a request generator, not a caller.",
+          "bullets": [],
+          "symbol": "wrench.and.screwdriver.fill",
+          "id": "c4eb8d88-8436-45c4-929b-09c85f4b774a"
+        },
+        {
+          "kind": "problem",
+          "title": "Before Function Calling: Parsing Free Text Was a Minefield",
+          "body": "Early tool-use systems asked the model to write out an action in plain text and then regex'd it out of the response.",
+          "bullets": [
+            "Prompts like 'respond with ACTION: search(query=...)' worked until the model added a stray word, wrapped it in markdown, or hallucinated a slightly different format.",
+            "Every lab wrote its own brittle parser, and small prompt changes silently broke extraction.",
+            "No validation step existed before execution — a malformed argument could crash the tool or, worse, execute with a wrong value silently."
+          ],
+          "symbol": "exclamationmark.triangle.fill",
+          "id": "840acfe0-4065-47d3-96d1-bbc8a35388a2"
+        },
+        {
+          "kind": "solution",
+          "title": "Structured Schemas In, Structured Calls Out",
+          "body": "Function calling (OpenAI's term) / tool use (Anthropic's term) fixes this by making the contract explicit on both sides.",
+          "bullets": [
+            "You describe each tool with a JSON Schema: a name, a description, and a typed parameters object (strings, enums, required fields).",
+            "The model is fine-tuned to emit a response in a fixed structured slot — e.g. a 'tool_calls' array (OpenAI) or a content block with type 'tool_use' (Anthropic) — instead of raw prose.",
+            "Your code parses that structured field directly (no regex), validates it against the same schema, and only then executes the real function."
+          ],
+          "symbol": "doc.badge.gearshape.fill",
+          "id": "d659fa06-3d5f-426d-af18-8fca53fa9efa"
+        },
+        {
+          "kind": "architecture",
+          "title": "The Full Round-Trip Loop",
+          "body": "A single tool call is really a two-message exchange layered on top of the normal chat loop.",
+          "bullets": [
+            "1. You send the conversation plus a list of tool schemas and (optionally) a tool_choice mode.",
+            "2. The model replies with stop_reason/finish_reason = 'tool_use' or 'tool_calls', carrying a tool name + arguments object instead of (or alongside) text.",
+            "3. Your code runs the real function and wraps the result in a 'tool_result' / 'tool' role message, tagged with the same call ID.",
+            "4. You send the whole thing back to the model, which now continues reasoning with the result in context — this can repeat for many steps before a final text answer."
+          ],
+          "symbol": "arrow.triangle.2.circlepath",
+          "id": "bfc75c4c-0a39-496b-9b1e-af02f095052e"
+        },
+        {
+          "kind": "comparison",
+          "title": "Three Ways to Get Structured Actions Out of a Model",
+          "body": "Native tool-use APIs won because they push validation and parsing onto infrastructure that's actually reliable, not onto prompt wording.",
+          "bullets": [],
+          "table": {
+            "headers": [
+              "Approach",
+              "Parsing reliability",
+              "Who validates",
+              "Typical use"
+            ],
+            "rows": [
+              [
+                "Free-text + regex parsing",
+                "Low — breaks on format drift",
+                "Your code, after the fact",
+                "Legacy ReAct-style prompts"
+              ],
+              [
+                "JSON mode / constrained decoding only",
+                "Medium — valid JSON, but no tool routing",
+                "Your code",
+                "Single structured-output extraction"
+              ],
+              [
+                "Native function/tool calling",
+                "High — model trained on the schema format",
+                "Model + your schema validator",
+                "Production agents (OpenAI, Anthropic, Gemini APIs)"
+              ]
+            ]
+          },
+          "symbol": "tablecells",
+          "id": "f3eca765-d774-495f-ad6d-66f8c56272d4"
+        },
+        {
+          "kind": "example",
+          "title": "A Weather Tool, Start to Finish",
+          "body": "Concretely, here's what actually crosses the wire for 'What's the weather in Lisbon?'",
+          "bullets": [
+            "Tool schema you send: {name: 'get_weather', parameters: {city: string (required), units: enum['c','f']}}.",
+            "Model's structured reply: tool_use block {name: 'get_weather', input: {city: 'Lisbon', units: 'c'}} — no prose, just the call.",
+            "Your code calls the real weather API, gets '14°C, light rain', and sends back a tool_result message: {tool_use_id: ..., content: '14°C, light rain'}.",
+            "Model's next turn: plain text, 'It's 14°C and lightly raining in Lisbon.' — now grounded in a real value it couldn't have known on its own."
+          ],
+          "symbol": "cloud.rain.fill",
+          "id": "d7814fe6-44a5-49a1-a027-3b104c2d3545"
+        },
+        {
+          "kind": "problem",
+          "title": "Where This Breaks: Pitfalls and When to Be Careful",
+          "body": "Function calling removes the parsing problem, but it doesn't remove every failure mode.",
+          "bullets": [
+            "Argument hallucination still happens: a model can emit a syntactically valid call with a wrong or made-up value (e.g. a plausible-looking but nonexistent order ID) — schema validity isn't semantic correctness.",
+            "Parallel tool calls (several calls in one turn) need your executor to handle concurrency and partial failure, or one bad call stalls the whole batch.",
+            "Never auto-execute a sensitive tool (shell, SQL, payments) straight from model output — treat it as untrusted input and gate it behind the same validation/allowlisting you'd apply to user input, since a prompt-injected document can forge a call too.",
+            "Tight, narrow schemas with enums beat permissive free-text 'string' parameters — the more freedom the schema gives the model, the more room for drift."
+          ],
+          "symbol": "exclamationmark.shield.fill",
+          "id": "4927c72e-d9ac-41a9-bccd-f8d56b569356"
+        },
+        {
+          "kind": "takeaways",
+          "title": "The Big Idea",
+          "body": "Function calling turned 'ask the model to act' into a typed contract: schema in, structured call out, your code executes, result goes back in.",
+          "bullets": [
+            "The model only ever proposes a call — your code is always the one that runs it, which is exactly where validation and safety checks belong.",
+            "The loop is request → structured call → execute → feed result back → continue, and it can chain for many steps before a final answer.",
+            "Most real-world reliability problems come from loose schemas and missing validation, not from the model failing to 'understand' the tool."
+          ],
+          "symbol": "checkmark.circle.fill",
+          "id": "54d09207-621f-4869-938d-d9e8ac23f9a9"
+        }
+      ],
+      "quiz": {
+        "questions": [
+          {
+            "prompt": "When an LLM API returns a tool call, what has actually happened?",
+            "options": [
+              "The model directly invoked the function on the provider's servers",
+              "The model emitted a structured message (name + JSON arguments) that your own code must still execute",
+              "The model ran the function inside a sandboxed interpreter and returned the output",
+              "The provider automatically called your API endpoint on the model's behalf"
+            ],
+            "correctIndex": 1,
+            "explanation": "Function/tool calling only produces a structured request — a name and arguments. Your application code is always the one that validates and executes it; the model never has direct access to your systems.",
+            "id": "856459b6-c958-410a-b7e2-6a54e5ec5684"
+          },
+          {
+            "prompt": "Why did native function-calling APIs replace free-text action parsing (e.g. regex-matching 'ACTION: search(...)')?",
+            "options": [
+              "They make the model faster at generating tokens",
+              "They eliminate the need for any argument validation",
+              "They put the call in a fixed structured field the model was trained to fill correctly, removing brittle string parsing on your side",
+              "They let the model skip the reasoning step entirely"
+            ],
+            "correctIndex": 2,
+            "explanation": "Free-text parsing breaks whenever the model's phrasing drifts slightly. Native tool-use APIs return the call in a dedicated structured field (tool_calls / tool_use), so you parse a known JSON shape instead of guessing at text formatting.",
+            "id": "aafbe65f-8e56-4566-bff3-7dfac8eb7c2f"
+          },
+          {
+            "prompt": "A model emits a syntactically valid tool call with a plausible but fabricated argument value. What does this illustrate?",
+            "options": [
+              "Function calling is broken and should be replaced with free-text parsing",
+              "Schema validity guarantees the call is semantically correct",
+              "Schema validation checks structure, not truthfulness — a well-formed call can still carry a hallucinated value, so execution still needs its own checks",
+              "This can only happen if the JSON Schema is missing required fields"
+            ],
+            "correctIndex": 2,
+            "explanation": "A JSON Schema validator confirms shape and type, not whether the value is real. Hallucinated-but-well-formed arguments are why sensitive tools need their own validation, allowlisting, or confirmation step beyond schema checks.",
+            "id": "4915c6e9-05aa-45f5-8cea-27d42fa8e065"
+          }
+        ]
+      },
+      "references": [
+        {
+          "title": "OpenAI Platform Docs — Function calling",
+          "url": "https://platform.openai.com/docs/guides/function-calling",
+          "id": "f7cf8cd1-b20d-45c8-9ffb-05a9ef81eedc"
+        },
+        {
+          "title": "Anthropic Docs — Tool use with Claude",
+          "url": "https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/overview",
+          "id": "8b4d772d-d2bf-417a-b732-418eb06a6bbc"
+        }
+      ],
+      "id": "747a5de1-781a-4416-bc64-3ad89e64c4b1",
+      "publishedDate": "2026-12-24T18:35:23Z"
+    },
+    {
       "title": "AI Agents Can Self-Govern: Juries Stop a Cheating Swarm",
       "subtitle": "A DeepMind study gives 100 math-proving agents the power to retract, sanction, and expel — and shows exactly when that self-policing breaks.",
       "category": "AI Concepts",
@@ -10928,195 +11120,6 @@
       ],
       "id": "f994b7f4-bbd0-428f-b9f7-fef95e46ca6f",
       "publishedDate": "2026-12-17T12:37:16Z"
-    },
-    {
-      "id": "6198be59-fdb9-471c-9fa9-94eb0e3e6874",
-      "title": "FantasticML: Agents Beat Human SOTA on ML Research",
-      "subtitle": "75 authors, 48 expert-built tasks, and a telling catch.",
-      "category": "AI Innovations",
-      "difficulty": "Intermediate",
-      "postKind": "paper",
-      "tags": [
-        "agents",
-        "benchmark",
-        "ml-research",
-        "evaluation",
-        "frontier-models"
-      ],
-      "estimatedMinutes": 5,
-      "heroSymbol": "testtube.2",
-      "summary": "FantasticML is a new expert-built benchmark of 48 live machine-learning research problems. Frontier LLM agents beat human state-of-the-art on nearly all of them — but expert review found mostly broad recombination of known tricks, not real insight, and every task still has headroom.",
-      "publishedDate": "2026-12-17T06:40:00Z",
-      "slides": [
-        {
-          "id": "59c432c2-f8c3-4ad1-9751-8c5c0a9c9da1",
-          "kind": "cover",
-          "title": "Can an AI Agent Actually Do ML Research?",
-          "body": "A December 2026 paper from Bohan Lyu and ~75 co-authors puts that question to the test with FantasticML: 48 tasks pulled from active, unsolved questions in machine learning, each one built and checked by domain experts.",
-          "bullets": [
-            "48 tasks across optimization, robotics, scientific ML, and systems",
-            "Built on the open Harbor agent-evaluation framework",
-            "7 frontier LLMs ran as autonomous coding agents"
-          ],
-          "symbol": "testtube.2"
-        },
-        {
-          "id": "93ee3cbe-bf8f-49ba-b260-2687977e37c9",
-          "kind": "problem",
-          "title": "Most Agent-Research Benchmarks Are Built Too Cheaply",
-          "body": "The authors' core complaint: prior benchmarks for \"AI doing ML research\" are mostly crowdsourced or generated automatically, with little domain-expert review — which makes them easy for an agent to game without doing anything scientifically meaningful.",
-          "bullets": [
-            "Automated task generation misses whether a problem is actually open or hard",
-            "Without expert review, agents can score well via shortcuts, not science",
-            "Saturated or leaky benchmarks stop measuring real research skill"
-          ],
-          "symbol": "exclamationmark.triangle.fill"
-        },
-        {
-          "id": "ff87a8cd-37be-46c7-b5b1-58eae0cf2641",
-          "kind": "solution",
-          "title": "Every Task Is Expert-Built, Red-Teamed, and Isolated",
-          "body": "Each of the 48 tasks asks an agent to edit a research codebase and beat the current best method on a real, active question — with baselines already implemented so the agent has to improve on a known bar, not invent one.",
-          "bullets": [
-            "Experts in each subfield design and vet the task before it ships",
-            "Submissions run in a separate verifier container, isolated from the agent",
-            "Tasks are red-teamed specifically to close shortcuts and score-manipulation paths",
-            "Agents are barred from looking up the task or benchmark online during the run"
-          ],
-          "symbol": "gearshape.2.fill"
-        },
-        {
-          "id": "57ec20e7-0fd1-4c40-9823-8800f3967a0d",
-          "kind": "architecture",
-          "title": "Each Task Comes With a Real Compute Budget",
-          "body": "Per the project's public repo, tasks are not toy problems — they carry GPU, memory, and time limits similar to real research compute budgets, with one task deliberately kept CPU-only.",
-          "bullets": [
-            "GPU requirement per task ranges from 1 to 6 H100s",
-            "One task (chip macro-placement search) runs CPU-only",
-            "Agents get network + GPU access within a fixed time budget, then submit code",
-            "A separate verifier re-runs that code on every scored setting"
-          ],
-          "symbol": "chart.bar.fill"
-        },
-        {
-          "id": "9791b917-9ef6-4507-95a5-33c3c9a18d6e",
-          "kind": "example",
-          "title": "FanML-Alchemy: Testing Judgment, Not Just Code",
-          "body": "Alongside the 48 build-a-better-method tasks, the authors added FanML-Alchemy — a separate multiple-choice set that asks a model to rank competing methods by their actual measured performance, without running any code.",
-          "bullets": [
-            "128 questions covering 401 counted method-vs-method comparisons",
-            "Tests whether a model knows which published technique really wins, not just which sounds more sophisticated",
-            "A model can write great code and still fail at this kind of research judgment"
-          ],
-          "symbol": "list.bullet"
-        },
-        {
-          "id": "3237ba85-8326-459d-a2ab-06198953f286",
-          "kind": "comparison",
-          "title": "FantasticML by the Numbers",
-          "table": {
-            "headers": [
-              "Metric",
-              "Value"
-            ],
-            "rows": [
-              [
-                "Research tasks",
-                "48"
-              ],
-              [
-                "Co-authors",
-                "~75"
-              ],
-              [
-                "Frontier agents evaluated",
-                "7"
-              ],
-              [
-                "GPU budget per task",
-                "1–6 H100s"
-              ],
-              [
-                "FanML-Alchemy questions",
-                "128 (401 method pairs)"
-              ]
-            ]
-          },
-          "symbol": "tablecells"
-        },
-        {
-          "id": "ff7361a8-c220-4a20-aba9-5ac65bd17583",
-          "kind": "concept",
-          "title": "\"Beat Human SOTA\" Isn't the Same as \"Discovered Something\"",
-          "body": "The headline result — frontier agents beating human state-of-the-art on nearly every task — sounds bigger than what expert review actually found underneath it.",
-          "bullets": [
-            "Expert review found mostly broad recombination of known techniques, not novel diagnosis of why a method works",
-            "Different frontier agents often converged on very similar designs, suggesting pattern reuse over genuine exploration",
-            "Every task still leaves measurable headroom above the agents' results",
-            "It's a preprint: results aren't peer-reviewed, and per-task numbers haven't been independently re-verified"
-          ],
-          "symbol": "exclamationmark.triangle.fill"
-        },
-        {
-          "id": "04b19478-9c16-45a2-8245-f0ad3925f1b5",
-          "kind": "takeaways",
-          "title": "Agents Are Good Research Engineers, Not Yet Scientists",
-          "bullets": [
-            "Expert-validated, red-teamed benchmarks matter more as agents get good at gaming weak ones",
-            "\"Beats human SOTA\" is now achievable on real open problems — but mostly via breadth, not depth",
-            "The gap left is diagnosis and genuinely new ideas, not implementation speed",
-            "FantasticML is designed to stay open and keep adding harder, un-leaked tasks over time"
-          ],
-          "symbol": "checkmark.circle.fill"
-        }
-      ],
-      "quiz": {
-        "questions": [
-          {
-            "id": "d748e64c-2ff7-48f7-88ee-e22573fbfe81",
-            "prompt": "What mainly separates FantasticML from earlier \"AI does ML research\" benchmarks?",
-            "options": [
-              "It only tests agents on multiple-choice questions",
-              "Its tasks are expert-built and red-teamed against shortcuts, instead of crowdsourced or auto-generated",
-              "It runs entirely without any GPU access",
-              "It was built by a single research lab in one week"
-            ],
-            "correctIndex": 1,
-            "explanation": "The paper's central argument is that prior benchmarks lacked domain-expert review, making them easy to game. FantasticML's tasks are designed and vetted by subject experts, then red-teamed to close shortcut and score-manipulation paths."
-          },
-          {
-            "id": "185e2a45-0c78-4aec-986c-e380a6b9aade",
-            "prompt": "What did expert review conclude about how the frontier agents 'beat' human state-of-the-art?",
-            "options": [
-              "They found fundamentally new theory the experts hadn't considered",
-              "They mostly recombined existing techniques broadly rather than producing deep novel diagnoses, and headroom remained",
-              "They failed every task and the headline claim was false",
-              "They only succeeded on the one CPU-only task"
-            ],
-            "correctIndex": 1,
-            "explanation": "The paper reports agents topping human SOTA on nearly every task, but expert review found breadth-first recombination of known tricks rather than deep scientific insight — and every task still had room above the agents' scores."
-          },
-          {
-            "id": "3912dd16-7da0-4472-8943-41aa2dbeb024",
-            "prompt": "What does the FanML-Alchemy component actually test?",
-            "options": [
-              "Whether a model can write faster CUDA kernels",
-              "Whether a model can correctly rank competing published methods by their real measured performance, without running code",
-              "Whether a model can translate papers between languages",
-              "Whether a model can generate new benchmark tasks automatically"
-            ],
-            "correctIndex": 1,
-            "explanation": "FanML-Alchemy is a 128-question, 401-pair multiple-choice set asking a model to judge which of two methods actually performs better — testing research judgment separately from coding ability."
-          }
-        ]
-      },
-      "references": [
-        {
-          "id": "69046e7f-722a-4fdd-8349-fda3e9b398c8",
-          "title": "Fantastic ML Discoveries and Where to Find Them: Expert-Verified Evaluation of Agents at the Frontier of ML Research (arXiv:2612.03329)",
-          "url": "https://arxiv.org/abs/2612.03329"
-        }
-      ]
     }
   ]
 }
